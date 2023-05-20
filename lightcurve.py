@@ -1,0 +1,876 @@
+import astropy.units as u
+import astropy.units.cds as cds
+import astropy.time
+import copy
+import numpy as np
+import glob
+import scipy.interpolate
+import pandas as pd
+from astropy.coordinates import SkyCoord
+from numpy.polynomial.polynomial import Polynomial
+from scipy.linalg import lstsq
+from scipy.special import erfinv
+from scipy.stats import chi2
+
+season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
+                   "s14" : np.array([1393632000, 1422748800]),
+                   "s15" : np.array([1422748800, 1456790400]),
+                   "s16" : np.array([1456790400, 1488326400]),
+                   "s17" : np.array([1488326400, 1519862400]),
+                   "s18" : np.array([1519862400, 1548979200]),
+                   "s19" : np.array([1548979200, 1580515200]),
+                   "s20" : np.array([1580515200, 1611446400]),
+                   "s21" : np.array([1611446400, 1646092800])}
+# The following is in MJD, derived from the C-times above.
+season_def = {"s13" : np.array([56352, 56717]),
+              "s14" : np.array([56717, 57054]),
+              "s15" : np.array([57054, 57448]),
+              "s16" : np.array([57448, 57813]),
+              "s17" : np.array([57813, 58178]),
+              "s18" : np.array([58178, 58515]),
+              "s19" : np.array([58515, 58880]),
+              "s20" : np.array([58880, 59238]),
+              "s21" : np.array([59238, 59639])}
+
+freq_arr_all = [("f150", "ar2"),
+                ("f090", "ar3"),
+                ("f150", "ar4"),
+                ("f220", "ar4"),
+                ("f090", "ar5"),
+                ("f150", "ar5"),
+                ("f090", "ar6"),
+                ("f150", "ar6")]
+
+class LightCurveID(object):
+    """
+    A simple container for assigning a unique ID to a light curve.
+
+    Parameters
+    ----------
+    name : str
+        The name of the object (e.g., ACT-S_J1234.5+0123). If the ra/dec are to
+        be automatically parsed, the end of the string must be of the format
+        RRRR.R±DDDD.
+    ar : str
+        The detector array.
+    freq : str
+        The frequency.
+    ra : float, optional
+        The right ascension of the object. If not supplied, it is parsed from
+        `name`.
+    dec : float, optional
+        The declination of the object. If not supplied, it is parsed from
+        `name`.
+
+    Attributes
+    ----------
+    coord : astropy.coord
+        The coordinates of the object, derived from `ra` and `dec` used to
+        initialise.
+    """
+    def __init__(self, name, ar, freq, ra=None, dec=None):
+        self.name = name
+        self.ar = ar
+        self.freq = freq
+
+        # Parse coordinates.
+        if ra is None:
+            ra = 15 * (float(name[-11:-9]) + float(name[-9:-5]) / 60.0)
+        if dec is None:
+            dec = float(name[-4:-2]) + float(name[-2:]) / 60.0
+        self.coord = SkyCoord(ra=ra*u.degree, dec=dec*u.degree)
+
+    def __str__(self):
+        return "%s:%s-%s" % (self.name, self.ar, self.freq)
+
+class LightCurve(object):
+    """
+    Stores a single light curve.
+
+    Parameters
+    ----------
+    t : np.array
+        A list of timestamps.
+    f : np.array
+        A list of fluxes, one for each timestamp.
+    df : np.array
+        A list of flux uncertatinties, one for each timestamp.
+    id : object
+        A label for identifying this lightcurve; a LightCurveID instance is
+        appropriate in most cases.
+    t_unit : astropy.units, default=astropy.units.cds.MJD
+        The units of the timestamps.
+    f_unit : astropy.units, default=astrophy.units.mJy
+        The units of the fluxes.
+    duplicate_t : str or None, default="mean"
+        What to do if there are duplicate timestamps. To eliminate duplicates,
+        select "mean" to take the mean of the two or more values, "first" to
+        only use the first, "last" to use the last; to leave duplicates,
+        set to `None`.
+
+    Attributes
+    ----------
+    w : np.array
+        The inverse square of df; zero if df == 0.
+    idf : np.array
+        The inverse of df; zero if df == 0.
+    """
+    def __init__(self, t, f, df, id=None, t_unit=cds.MJD, f_unit=u.mJy,
+                 duplicate_t="mean"):
+        self.t = copy.deepcopy(t)
+        self.f = copy.deepcopy(f)
+        self.df = copy.deepcopy(df)
+        self.id = id
+        self.t_unit=t_unit
+        self.f_unit=f_unit
+
+        if duplicate_t is not None:
+            idx = [np.where(self.t == tt)[0] for tt in self.t]
+            idx_n = np.where(np.array([i.shape[0] for i in idx]) > 1)[0]
+            rem = []
+            for i in idx_n:
+                idx = list(np.where(self.t == self.t[i])[0])
+                if i == idx[0]:
+                    if duplicate_t == "mean":
+                        self.f[idx[0]] = np.mean(self.f[idx])
+                        self.df[idx[0]] = np.mean(self.df[idx])
+                    elif duplicate_t == "last":
+                        self.f[idx[0]] = self.f[idx[-1]]
+                        self.df[idx[0]] = self.df[idx[-1]]
+                    elif duplicate_t == "first":
+                        pass
+                    else:
+                        raise ValueError("Parameter duplicate_t must be None, "\
+                                         "\"mean\", \"first\" or \"last\".")
+                    rem = rem + idx[1:]
+            self.t = np.delete(self.t, rem)
+            self.f = np.delete(self.f, rem)
+            self.df = np.delete(self.df, rem)
+            
+
+        # Weights.
+        self.w = np.divide(1.0, self.df**2, out=np.zeros_like(self.df),
+                           where=self.df != 0)
+        self.idf = np.divide(1.0, self.df, out=np.zeros_like(self.df),
+                             where=self.df != 0)
+    
+                  
+
+    @classmethod
+    def from_file(cls, path, mask=True, name=None, freq=None, ar=None,
+                  parse_name=True):
+        """ Load a light curve from a file.
+
+        Parameters
+        ----------
+        path : str
+            The filename of the light curve. If `path` is of the format
+            [directory/]<name>_<freq>_<array>.<ext>, then `name`, `freq` and
+            `ar` will be automatically parsed if `None` is passed to those
+            parameters.
+        mask : bool or list
+            If True, then reject all points in a light curve in which any of the
+            flags are set to zero. If false, then accept all points. To reject
+            only a selection, pass a list with the column numbers of the flags
+            to consider, where 0 is the first flag column.
+        name : str, optional
+            If not supplied, will be parsed from `path` if `parse_name` is True.
+        freq : str, optional
+            If not supplied, will be parsed from `path` if `parse_name` is True.
+        ar : str, optional
+            If not supplied, will be parsed from `path` if `parse_name` is True.
+
+        Returns
+        -------
+        LightCurve instance
+        """
+        # Parse file name.
+        fname = path.split("/")[-1]
+        i = fname.rfind(".")
+        ffname = fname[:i]
+        if name is None:
+            name = ffname.split("_")[-3]
+        if freq is None:
+            freq = ffname.split("_")[-2]
+        if ar is None:
+            ar = ffname.split("_")[-1]
+
+        # Read in data.
+        r = np.loadtxt(path, unpack=True)
+        if len(r.shape) == 1:
+            # Case where there is only one row in the file …
+            t = np.array([astropy.time.Time(r[0], format="unix").mjd])
+            f = np.array([r[1]])
+            df = np.array([r[2]])
+        else:
+            t = astropy.time.Time(r[0], format="unix").mjd
+            f = r[1]
+            df = r[2]
+
+        if mask is not False:
+            if mask == True:
+                mask = [i for i in range(r.shape[0] - 3)]
+            mask = [i + 3 for i in mask]
+            flag = (r[mask] != 0).all(axis=0)
+            t = t[flag]
+            f = f[flag]
+            df = df[flag]
+
+        if name and freq and ar:
+            id = LightCurveID(name, freq, ar)
+        else:
+            id = None
+    
+        return cls(t, f, df, id=LightCurveID(name, freq, ar))
+
+    def force_times(self, t_force):
+        """Force the light curve to have the specified set of timestamps.
+
+        Parameters
+        ----------
+        t_force : np.array
+            If the light curve has timestamps not in `t_force`, they will be
+            removed; if there are timestamps in `t_force` that are not in the
+            lightcurve, they will be added, with flux, flux uncertainty and
+            weights set to zero.
+        """
+        # There must be a more efficient way to do this …
+        # First add in times from master list that this AGN does not have,
+        # assigning zero weight.
+        for t in t_force:
+            if t not in self.t:
+                self.t = np.append(self.t, t)
+                self.f = np.append(self.f, 0)
+                self.df = np.append(self.df, 0)
+                self.w = np.append(self.w, 0)
+                self.idf = np.append(self.idf, 0)
+        i = self.t.argsort()
+        self.t = self.t[i]
+        self.f = self.f[i]
+        self.df = self.df[i]
+        self.w = self.w[i]
+        self.idf = self.idf[i]
+        # Then remove times that are not in master list.
+        rem = []
+        for i, t in enumerate(self.t):
+            if t not in t_force:
+                rem.append(i)
+        self.t = np.delete(self.t, rem)
+        self.f = np.delete(self.f, rem)
+        self.df = np.delete(self.df, rem)
+        self.w = np.delete(self.w, rem)
+        self.idf = np.delete(self.idf, rem)
+
+    def write(self, dest, colhead=True, namehead=False, namehead_prefix=None,
+              bspline=None, zero_weight=False):
+        """Write the lightcurve to a file.
+
+        Parameters
+        ----------
+        dest : file-like object or `str`
+            If a string is passed, then a new file is created and the lightcurve
+            is written to it; if a file-like object is called, then the
+            lightcurve is written to that object.
+        colhead : bool, default=True
+            If True, then print column-headers preceded by a hash (#),
+        namehead : bool, default=False
+            If True, then print the lightcurve id at the beginning, preceded by
+            a hash (#).
+        namehead_prefix : str, default=""
+            Printed right before `namehead`, if `namehead` is True; useful for
+            indexing sections if printing multiple lightcurves in sequence.
+        bspline : int or bool, default=False
+            If not `None`, then instead of writing the lightcurve, write the
+            spline fit with knot spacing set by `bspline`; in this case, one
+            value will be printed for every integer increment between the
+            smallest and largest timestamp, inclusive.
+        zero_weight : bool, default=False
+            If True, then write even points with zero weight (`w` == 0).
+        """
+        fp = open(dest, "w") if isinstance(dest, str) else dest
+        if namehead:
+            fp.write("# %s%s\n" % (namehead_prefix, self.id))
+        if colhead:
+            fp.write("# time flux d_flux weight\n")
+        if bspline:
+            s = self.bspline(bspline)
+            nz = np.nonzero(self.f)
+            nzt = self.t[nz]
+            t = np.arange(nzt[0], nzt[-1] + 1, 1)
+            b = s(t)
+            for tt, bb in zip(t, b):
+                fp.write("%g %g\n" % (tt, bb))
+        else:
+            for i in range(self.t.shape[0]):
+                if self.w[i] or zero_weight:
+                    fp.write("%g %g %g %g\n" % (self.t[i], self.f[i],
+                                                self.df[i], self.w[i]))
+        if isinstance(dest, str):
+            fp.close()
+
+    def bspline(self, knot_space):
+        """Get a b-spline fit to the light curve.
+
+        Parameters
+        ----------
+        knot_space : float
+            The knot spacing for the b-spline.
+
+        Returns
+        -------
+        `scipy.interpolate.BSpline`
+        """
+        # We start with knots running the whole span even in the case where
+        # there might be zero entries, because if we're doing this for an
+        # ensemble, we'd like the knots to be all lined up.
+        knot = np.arange(self.t[0] + knot_space, self.t[-1], knot_space)
+
+        # Only consider non-zero entries.
+        nz = np.nonzero(self.f)
+        nzt = self.t[nz]
+        nzf = self.f[nz]
+        nzw = self.w[nz]
+
+        # Now remove knots if there are intervals with no data.
+        rem = []
+        for i in range(knot.shape[0] - 1):
+            n_point = np.where(np.logical_and(nzt >= knot[i],
+                                              nzt <= knot[i+1]))[0].shape[0]
+            if n_point < 2:
+                rem.append(i+1)
+        knot = np.delete(knot, rem)
+        if len(knot):
+            if knot[0] < nzt[0] + knot_space:
+                knot = knot[1:]
+        if len(knot):
+            if knot[-1] > nzt[-1] - knot_space:
+                knot = knot[0:-1]
+            
+        try:
+            tt, c, k = scipy.interpolate.splrep(nzt, nzf, nzw, t=knot)
+        except:
+            print(self.id.name)
+            print(knot)
+            print(nzt)
+            print(self.t)
+            print(nzf)
+            print(self.f)
+            print(nzw)
+            print(self.w)
+            exit()
+        return scipy.interpolate.BSpline(tt, c, k)
+
+    def spline_filter(self, knot_space, in_place=True):
+        """High pass filter the light curve by subtracting a best-fit spline.
+
+        Parameters
+        ----------
+        knot_space : float
+            The knot spacing for the b-spline.
+        in_place : bool, default=True
+            If True, then the light curve will be replaced with the filtered
+            version. If False, a new class instance will be created with the
+            filtered version and returned by this method.
+
+        Returns
+        -------
+        If `in_place`=`False`, a `LightCurve` instance; otherwise `None`.
+        """
+        s = self.bspline(knot_space)
+        f = self.f - s(self.t)
+        if in_place:
+            self.f = f
+            return None
+        else:
+            return self.__class__(self.t, f, self.df, id=self.id, 
+                                  t_unit=self.t_unit, f_unit=self.f_unit)
+
+    def f_nonzero(self):
+        i = np.nonzero(self.f)
+        return self.f[i]
+
+    def simulate(self, timescale=10, timescale_w=0.5, f_idx=-1.0,
+                 min_n_t=5, n_realisation=1):
+        """Create a synthetic light curve based on this light curve.
+
+        The synthetic light curve is created from a power spectrum specified in
+        the method parameters. It is given the same variance and mean as the
+        input light curve and is sampled at the same timestamps and the points
+        have a scatter consistent with the original uncertainties.
+
+        Parameters
+        ----------
+        timescale : float
+            The minimum timescale for the light curve. It defines a cutoff in
+            frequency space, above which the power is zero (with a smooth
+            transition to zero defined by `timescale_w`.
+        timescale_w : float
+            The frequency cutoff goes to zero as a cosine, with a width
+            specified by this parameter, representing a fraction of `timescale`.
+        f_idx : float
+            Below the frequency cutoff, the power spectrum has a powerlaw shape,
+            f**f_idx
+        min_n_t : int
+            If the number of timestamps for this lightcurve is less than
+            `min_n_t`, returns None.
+        n_realisation : int
+            If > 1, then return a list of lightcurves that have the same
+            shape but different random errors.
+
+        Returns
+        -------
+        A LightCurve instance, or a list of LightCurve instances if
+        `n_realization` > 1, or None if `min_n_t` is not satisfied.
+        """
+
+        if self.t.shape[0] < min_n_t:
+            return None
+
+        n_day = int(self.t[-1] - self.t[0]) + 2
+        f_cut = 1.0 / timescale
+        f_w = f_cut * timescale_w
+
+        # Create the frequency vector and a vector of random phases.
+        psd_f = np.fft.rfftfreq(n_day)
+        psd_phi = np.exp(1j * np.random.uniform(0, 2 * np.pi, size=psd_f.shape))
+
+        # Figure out the indices for the lowpass filter (timescale cutoff).
+        i = np.where((psd_f >= f_cut - f_w) & (psd_f < f_cut + f_w))[0]
+        if len(i) < 2:
+            i = [1, 2]
+            print("Timescale of %d too big for %s. Adjusting." %\
+                  (timescale, self.id))
+        i_w = np.max(i) - np.min(i)
+        i_0 = np.min(i)
+        i_m = np.median(i)
+
+        # Create the PSD: using 1/f noise as specified by f_idx, and with a
+        # cosine-squared low-pass filter, with random phases.
+        psd = np.zeros(psd_f.shape, dtype=complex)
+        psd[1:] = psd_f[1:]**f_idx
+        psd[psd_f >= f_cut + f_w] = 0.0
+        psd[i] *= (np.cos(0.5 * np.pi * (i - i_0) / i_w)**2)[0]
+        psd *= psd_phi
+
+        # FFT to get the synthetic light curve. Normalise it so that it has the
+        # same average and variance as the original.
+        syn_raw = np.fft.irfft(psd)
+        if syn_raw.std() == 0:
+            print("Note: %s has flat light curve." % self.id)
+        else:
+            syn_raw *= self.f.std() / syn_raw.std()
+        syn_raw += self.f.mean()
+
+        # Create a simulated replacement by drawing around the synthetic light
+        # curve with the original light curves uncertainties.
+        ret = []
+        assert(n_realisation > 0)
+        for r in range(n_realisation):
+            i = (self.t - self.t[0]).astype(int)
+            syn = syn_raw[i] + np.random.normal(0, self.df)
+            ret.append(self.__class__(self.t, syn, self.df, self.id,
+                                      self.t_unit, self.f_unit))
+        return ret if n_realisation > 1 else ret[0]
+        
+
+class LightCurveEnsemble(object):
+    """Stores and analyses groups of light curves.
+
+    Parameters
+    ----------
+    lightcurve : list[LightCurve]
+        The list of light curves. Deep copies will be made.
+    align : bool
+        If True, then all the light curves will be altered to have the same
+        length that includes all the timestamps from the ensemble. If a
+        lightcurve does not have a flux measurement at a given timestamp, its
+        flux, flux uncertainty and weight are set to zero.
+    min_t_n : int
+        If `align` is True, then if the number of light curves with a flux
+        measurement at a given time is smaller than `min_t_n`, that
+        timestamp will be cut from all lightcurves.
+    min_length : int
+        Any light curve with fewer than `min_length` measurements will be
+        removed.
+    time_range : (float, float)
+        The minimum and maximum times (inclusive) to keep in the light curves;
+        points outside this bound will be removed.
+    remove_mode : "delete" or "None"
+        If "delete", then any light curves that are rejected from the ensemble
+        are deleted. If "None", then a rejected light curve results in the
+        resulting entry in the `lightcurve` attribute being set to `None`.
+
+    Attributes
+    ----------
+    lightcurve : list[LightCurve]
+        The light curves in the ensemble.
+    t : np.array
+        If the object was initialised with `align`=`True`, then this is the
+        common list of timestamps; otherwise `None`.
+    t_n : np.array
+        If the object was initialised with `align`=`True`, the number of light
+        curves with a measurement at a given timestamp `t`; otherwise `None`.
+    rem_id : list[str]
+        If light curves were removed from the ensemble, their IDs are listed
+        here.
+    """
+    def __init__(self, lightcurve, align=True, min_t_n=1,
+                 min_length=1, time_range=(0,np.inf), remove_mode="delete"):
+        self.lightcurve = [copy.deepcopy(lc) for lc in lightcurve]
+        self.t = None
+        self.t_n = None
+        self.rem_id = []
+        self._name = None
+        
+        if align:
+            # Find all possible times. Our algorithm is probably not as 
+            # efficient as it could be, but oh well …
+            self.t = []
+            self.t_n = []
+            for lc in self.lightcurve:
+                if lc is None:
+                    continue
+                for t in lc.t:
+                    if t < time_range[0] or t > time_range[1]:
+                        continue
+                    try:
+                        i = self.t.index(t)
+                        self.t_n[i] += 1
+                    except ValueError:
+                        self.t.append(t)
+                        self.t_n.append(1)
+
+            # Sort, and then only keep times with at least N entries.
+            i = np.array(self.t).argsort()
+            self.t = np.array(self.t)[i]
+            self.t_n = np.array(self.t_n)[i]
+            i = self.t_n >= min_t_n
+            self.t = self.t[i]
+            self.t_n = self.t_n[i]
+
+            # Add missing times to all light curves with zero weight, but remove
+            # light curves with too few measurements.
+            rem = []
+            for i, lc in enumerate(self.lightcurve):
+                if lc is None:
+                    continue
+                lc.force_times(self.t)
+                if self.t.shape[0] - np.count_nonzero(lc.f == 0) < min_length:
+                    rem.append(i)
+                    self.rem_id.append(lc.id)
+            if remove_mode == "delete":
+                for r in sorted(rem, reverse=True):
+                    del self.lightcurve[r]
+            else:
+                for r in rem:
+                    self.lightcurve[r] = None
+
+    @classmethod
+    def from_path(cls, path, align=True, min_t_n=1, min_length=1,
+                  time_range=(0,np.inf), freq=None, ar=None,
+                  pattern="*_{freq}_{ar}.dat", omit=[], mask=True,
+                  parse_name=True):
+        """Create a light curve ensemble from a directory.
+        The parameters are the same as for the regular class initaliser and the
+        `read_all()` method.
+        """
+        lc = read_all(path, freq, ar, pattern, omit, mask, parse_name)
+        return cls(lc, align, min_t_n, min_length, time_range)
+
+
+    @classmethod
+    def random_draw(cls, orig):
+        n = len(orig.light_curve)
+        sel = np.random.randint(0, n, n).tolist()
+        self = cls([orig.light_curve[i] for i in sel])
+        self.n_t = orig.n_t
+        self.t = copy.deepcopy(orig.t)
+        self.n_t_each = copy.deepcopy(orig.n_t_each)
+        return self
+
+    def spline_filter(self, knot_space, in_place=False):
+        """High pass filter the light curves by subtracting a best-fit spline.
+
+        Parameters
+        ----------
+        knot_space : float
+            The knot spacing for the b-spline.
+        in_place : bool, default=False
+            If True, then the ensemble will be replaced with the filtered
+            version. If False, a new class instance will be created with the
+            filtered versions and returned by this method.
+
+        Returns
+        -------
+        If `in_place`=`False`, a `LightCurve` instance; otherwise `None`.
+        """
+        lc = [l.spline_filter(knot_space, in_place) if l is not None else None \
+              for l in self.lightcurve]
+        
+        if not in_place:
+            return self.__class__(lc, align=False)
+        else:
+            # In this case, lc will be a list of `None` because the individual
+            # filters return `None` if `in_place` is True.
+            return None
+
+    def write(self, prefix, individual=False, bspline=False, zero_weight=False):
+        """Write the ensemble of lightcurves to (a) file(s).
+        All light curves are written to a single file, separated by two newlines
+        and a comment line with the `id` of the next light curve. Optionally,
+        all light curves can also be written to individual files.
+
+        Parameters
+        ----------
+        prefix : str
+            The lightcurves will be written to `prefix`+`all.dat`. If
+            `individual` is True, the individual files will be
+            `prefix`+`id.dat`, where ID is the string representation of the
+            light curve's `id`.
+        individual : bool, default=False
+            If true, then a single file will be written for each light curgve
+        bspline : int or bool, default=False
+            If not `None`, then instead of writing the lightcurve, write the
+            spline fit with knot spacing set by `bspline`; in this case, one
+            value will be printed for every integer increment between the
+            smallest and largest timestamp, inclusive.
+        zero_weight : bool, default=False
+            If True, then write even points with zero weight (`w` == 0).
+        """
+        fp = open("%sall.dat" % prefix, "w")
+        fp.write("# time flux d_flux weight\n")
+        for i, lc in enumerate(self.lightcurve):
+            if lc is not None:
+                lc.write(fp, colhead=False, namehead=True,
+                         namehead_prefix="%d " % i, bspline=bspline,
+                         zero_weight=zero_weight)
+            else:
+                fp.write("# %d : not available\n0 0 0 0 0\n" % i)
+            fp.write("\n\n")
+            if individual and lc is not None:
+                lc.write("%s%s.dat" % (prefix, lc.id), bspline=bspline,
+                         zero_weight=zero_weight)
+        fp.close()
+
+    def write_var_histogram(self, path, bins="auto"):
+        v = []
+        for lc in self.light_curve:
+            if lc is None:
+                continue
+            f = lc.f[np.nonzero(lc.f)]
+            v.append(np.std(f) / np.mean(f))
+        h, v = np.histogram(v, bins=bins)
+        dv2 = 0.5 * (v[1] - v[0])
+        fp = open(path, "w")
+        for hh, vv in zip(h, v):
+            fp.write("%g %g\n" % (vv + dv2, hh))
+        fp.close()
+
+    def multiply(self, factor):
+        for lc in self.light_curve:
+            if lc is None:
+                 continue
+            lc.f *= common_mode
+            lc.df *= common_mode
+            lc._bspline = None  # Reset!
+
+    def solve_common_mode(self, fit_order=1):
+        d = np.array([lc.f for lc in self.light_curve if lc is not None])
+        w = np.array([lc.w for lc in self.light_curve if lc is not None])
+        g = np.ones(self.n_t)
+        for i in range(n_iter):
+            g_tile = np.tile(g, (self.n_lc, 1))
+            avg = np.sum(w * d * g_tile, axis=1) /\
+                  np.sum(w * g_tile * g_tile, axis=1)
+            avg_tile = np.transpose(np.tile(avg, (self.n_t, 1)))
+            g = np.sum(w * d * avg_tile, axis=0) /\
+                np.sum(w * avg_tile * avg_tile, axis=0)
+
+        # Do a fit. See https://docs.scipy.org/doc/scipy/reference/reference/\
+        #               generated/scipy.linalg.lstsq.html#scipy.linalg.lstsq
+        try:
+            mm = self.t[:, np.newaxis]**np.arange(fit_order + 1)
+            p, res, rnk, s = lstsq(mm, g)
+        except ValueError:
+            p = np.zeros(fit_order + 1)
+    
+        return g, avg, p
+
+    def find_name(self, name):
+        if not self._name:
+            self._name = [lc.name for lc in self.light_curve if lc is not None]
+        return self.light_curve[self._name.index(name)]
+
+    def correlation(self, use_snr=False, fill_none=False, min_periods=1,
+                    random_test=False):
+        """Calculate the Pearson correlation between all pairs of light curves.
+        If the light curves are not all the same length, you will get a
+        `ValueError`.
+
+        Parameters
+        ----------
+        use_snr : bool, default=False
+            If True, then compute the correlation between the signal-to-noise
+            (SNR) of the light curves, defined as `f`/`df`. Otherwise, compute
+            the correlation of just `f`.
+        fill_none : bool, default=False
+            By default, if one of the lightcurves is `None`, it is not included
+            in the correlation matrix that is returned. However, if
+            `fill_none`=True, then return a correlation matrix that has an entry
+            even for `None` lightcurves with a value of 0. (Doing so ensures
+            that the size of the matrix corresponds to the number of lightcurves
+            which is useful in some applications.
+        min_periods : int, default=1
+            This parameter is passed to the `pandas.DataFrame.corr()` method.
+            From the docstring of that method: "Minimum number of observations
+            required per pair of columns to have a valid result."
+        random_test : bool, default=False
+            If true, then replace real data with random numbers. Can be used to
+            test the distribution of uncorrelated data.
+
+        Returns
+        -------
+        A matrix of Pearson correlation coefficients. Entries can be zero when
+        `fill_none` is True or if `min_periods` > 1.
+        """
+        if fill_none:
+            n = None
+            for l in self.lightcurve:
+                if l is not None:
+                    n = l.f.shape
+                    break
+            if random_test:
+                a = np.stack([np.random.rand(l.f.shape[0]) if l is not None \
+                              else np.zeros(n) \
+                              for l in self.lightcurve])
+            elif use_snr:
+                a = np.stack([l.f * l.idf if l is not None else np.zeros(n) \
+                              for l in self.lightcurve])
+            else:
+                a = np.stack([l.f if l is not None else np.zeros(n) \
+                              for l in self.lightcurve])
+            ai = np.stack([l.idf if l is not None else np.zeros(n) \
+                           for l in self.lightcurve])
+        else:
+            if random_test:
+                a = np.stack([np.random.rand(l.f.shape[0]) \
+                              for l in self.lightcurve \
+                              if l is not None])
+            elif use_snr:
+                a = np.stack([l.f * l.idf for l in self.lightcurve \
+                              if l is not None])
+            else:
+                a = np.stack([l.f for l in self.lightcurve \
+                              if l is not None])
+            ai = np.stack([l.idf for l in self.lightcurve \
+                           if l is not None])
+
+        if False:
+            print([l.name for l in self.light_curve if l is not None])
+            print(a)
+        a[np.where(ai == 0)] = np.nan
+        return pd.DataFrame(a).T.corr(min_periods=min_periods).values
+
+    def t_min(self):
+        m = np.array([l.t.min() for l in self.light_curve])
+        return m.min()
+
+    def t_max(self):
+        m = np.array([l.t.max() for l in self.light_curve])
+        return m.max()
+
+def make_deriv(l, max_dt=1e9):
+    i = np.nonzero(l.f)
+    t = (0.5 * (l.t[i] + np.roll(l.t[i], 1)))[1:]
+    dt = np.diff(l.t[i])
+    f = np.diff(l.f[i])
+    df = np.sqrt(0.5 * (l.df[i]**2 + l.df[i]))[1:]
+    j = np.where(dt < max_dt)
+    return LightCurve(t[j], f[j], df[j], name=l.name, freq=l.freq, ar=l.ar,
+                      do_blacklist=False, splined=l.splined)
+
+def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
+             mask=True, parse_name=True):
+    """Read all light curves in a directory.
+
+    Parameters
+    ----------
+    path : str
+        The directory to read from.
+    freq : str, optional
+        Set this if you only want to get light curves of a given frequency.
+    ar : str, optional
+        Set this if you only want to get light curves from a given array.
+    pattern : str, default="*_{freq}_{ar}.dat"
+        The filename pattern, for parsing out frequencies and arrays. The
+        default is the standard file naming scheme.
+    omit : list[str], optional
+        The names of any sources to be omitted.
+    mask : bool or list
+        The same as the argument for `LightCurve.from_file()`.
+    parse_name : bool, default=True
+        The same as the argument for `LightCurve.from_file()`.
+
+    Returns
+    -------
+    A list of LightCurve instances.
+    """
+    ret = []
+    pattern = pattern.replace("{freq}", freq if freq is not None else "*")
+    pattern = pattern.replace("{ar}", ar if ar is not None else "*")
+    for p in glob.glob("%s/%s" % (path, pattern)):
+        l = LightCurve.from_file(p, mask=mask, parse_name=parse_name)
+        if l.id.name not in omit:
+            ret.append(l)
+    return ret
+
+def season_subdef(sname):
+    ret = {}
+    for s in sname:
+        ret[s] = season_def[s]
+    return ret
+
+def parse_freq_arr(string):
+    """Parse a string like "f090-ar6,f150-ar6" into a list of tuples.
+
+    Parameters
+    ----------
+    string : str
+        A string of the form "fNNN-arN,…,fMMM-arM", or, "all" for all possible
+        combos.
+
+    Returns
+    -------
+        A list of the form [("fNNN", "arN"), …, ("fMMM", "arM")]
+    """
+    if string == "all":
+        return freq_arr_all
+    else:
+        ret = []
+        for fa in string.split(","):
+            ret.append((fa.split("-")[0], fa.split("-")[1]))
+        return ret
+
+
+def graveyard():
+        # Remove blacklisted points.
+        if do_blacklist:
+            try:
+                bt = blacklist["%s_%s_%s" % (self.name, self.freq, self.ar)]
+                rem = []
+                for t in bt:
+                    try:
+                        i = np.where(self.t == t)[0][0]
+                        if i >= 0:
+                            rem.append(i)
+                    except IndexError:
+                        pass
+                self.t = np.delete(self.t, rem)
+                self.t_full = np.delete(self.t_full, rem)
+                self.f = np.delete(self.f, rem)
+                self.df = np.delete(self.df, rem)
+                if len(rem):
+                    print("Removed %d blacklisted point%s from %s." %\
+                          (len(rem), "" if len(rem) == 1 else "s", self.name))
+            except KeyError:
+                pass

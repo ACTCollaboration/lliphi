@@ -1,4 +1,4 @@
-# lc-suite
+# lightcurve
 
 This is a suite of software for reading, writing and analysing light curves from
 ACT data.
