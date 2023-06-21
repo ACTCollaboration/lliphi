@@ -294,12 +294,16 @@ class LightCurve(object):
             fp.write("# time flux d_flux weight\n")
         if bspline:
             s = self.bspline(bspline)
-            nz = np.nonzero(self.f)
-            nzt = self.t[nz]
-            t = np.arange(nzt[0], nzt[-1] + 1, 1)
-            b = s(t)
-            for tt, bb in zip(t, b):
-                fp.write("%g %g\n" % (tt, bb))
+            if s is not None:
+                nz = np.nonzero(self.f)
+                nzt = self.t[nz]
+                t = np.arange(nzt[0], nzt[-1] + 1, 1)
+                b = s(t)
+                for tt, bb in zip(t, b):
+                    fp.write("%g %g\n" % (tt, bb))
+            else:
+                fp.write("# B-spline failed. Dummy data:")
+                fp.write("0 0\n")
         else:
             for i in range(self.t.shape[0]):
                 if self.w[i] or zero_weight:
@@ -308,22 +312,32 @@ class LightCurve(object):
         if isinstance(dest, str):
             fp.close()
 
-    def bspline(self, knot_space):
+    def bspline(self, knot_space, silent_fail=True):
         """Get a b-spline fit to the light curve.
 
         Parameters
         ----------
         knot_space : float
             The knot spacing for the b-spline.
+        silent_fail : bool
+            Sometimes the b-spline fails and a TypeError is thrown. If this is
+            variable is True, then catch the error and just return `None`.
 
         Returns
         -------
-        `scipy.interpolate.BSpline`
+        `scipy.interpolate.BSpline`, or `None` if the b-spline fails and
+        `silent_fail` is True.
         """
         # We start with knots running the whole span even in the case where
         # there might be zero entries, because if we're doing this for an
         # ensemble, we'd like the knots to be all lined up.
-        knot = np.arange(self.t[0] + knot_space, self.t[-1], knot_space)
+        try:
+            knot = np.arange(self.t[0] + knot_space, self.t[-1], knot_space)
+        except IndexError:
+            if silent_fail:
+                return None
+            else:
+                raise
 
         # Only consider non-zero entries.
         nz = np.nonzero(self.f)
@@ -348,19 +362,14 @@ class LightCurve(object):
             
         try:
             tt, c, k = scipy.interpolate.splrep(nzt, nzf, nzw, t=knot)
-        except:
-            print(self.id.name)
-            print(knot)
-            print(nzt)
-            print(self.t)
-            print(nzf)
-            print(self.f)
-            print(nzw)
-            print(self.w)
-            exit()
+        except (TypeError, ValueError):
+            if silent_fail:
+                return None
+            else:
+                raise
         return scipy.interpolate.BSpline(tt, c, k)
 
-    def spline_filter(self, knot_space, in_place=True):
+    def spline_filter(self, knot_space, in_place=False):
         """High pass filter the light curve by subtracting a best-fit spline.
 
         Parameters
@@ -374,23 +383,34 @@ class LightCurve(object):
 
         Returns
         -------
-        If `in_place`=`False`, a `LightCurve` instance; otherwise `None`.
+        If `in_place`=`False`, a `LightCurve` instance; otherwise `None`. If the
+        bspline fails, return None.
         """
         s = self.bspline(knot_space)
-        f = self.f - s(self.t)
-        if in_place:
-            self.f = f
-            return None
+        if s == None:
+            if in_place:
+                self.t = np.array([])
+                self.f = np.array([])
+                self.df = np.array([])
+                self.w = np.array([])
+                self.idf = np.array([])
+            else:
+                return None
         else:
-            return self.__class__(self.t, f, self.df, id=self.id, 
-                                  t_unit=self.t_unit, f_unit=self.f_unit)
+            f = self.f - s(self.t)
+            if in_place:
+                self.f = f
+                return None
+            else:
+                return self.__class__(self.t, f, self.df, id=self.id, 
+                                      t_unit=self.t_unit, f_unit=self.f_unit)
 
     def f_nonzero(self):
         i = np.nonzero(self.f)
         return self.f[i]
 
-    def simulate(self, timescale=10, timescale_w=0.5, f_idx=-1.0,
-                 min_n_t=5, n_realisation=1):
+    def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
+                 min_n_t=5, n_realisation=1, in_place=False, return_fft=False):
         """Create a synthetic light curve based on this light curve.
 
         The synthetic light curve is created from a power spectrum specified in
@@ -403,10 +423,11 @@ class LightCurve(object):
         timescale : float
             The minimum timescale for the light curve. It defines a cutoff in
             frequency space, above which the power is zero (with a smooth
-            transition to zero defined by `timescale_w`.
-        timescale_w : float
+            transition to zero defined by `cutoff_width`.
+        cutoff_width : float
             The frequency cutoff goes to zero as a cosine, with a width
-            specified by this parameter, representing a fraction of `timescale`.
+            specified by this parameter, in units of the minimum Fourier
+            frequency.
         f_idx : float
             Below the frequency cutoff, the power spectrum has a powerlaw shape,
             f**f_idx
@@ -416,11 +437,20 @@ class LightCurve(object):
         n_realisation : int
             If > 1, then return a list of lightcurves that have the same
             shape but different random errors.
+        in_place : bool
+            If True, replace the current light curve with the simulation. This
+            cannot be True if `n_realisation` > 1.
+        return_fft : bool
+            If True, then return the light curve in Fourier space that was used
+            to generate it.
 
         Returns
         -------
         A LightCurve instance, or a list of LightCurve instances if
-        `n_realization` > 1, or None if `min_n_t` is not satisfied.
+        `n_realization` > 1, or `self` if `in_place` is True, or None if
+        `min_n_t` is not satisfied. If `return_fft` is True, then return a tuple
+        with the Fourier transform as the second element and its frequencies as
+        the third.
         """
 
         if self.t.shape[0] < min_n_t:
@@ -428,33 +458,38 @@ class LightCurve(object):
 
         n_day = int(self.t[-1] - self.t[0]) + 2
         f_cut = 1.0 / timescale
-        f_w = f_cut * timescale_w
+        if cutoff_width % 2 == 0:
+            cutoff_width += 1
 
         # Create the frequency vector and a vector of random phases.
-        psd_f = np.fft.rfftfreq(n_day)
-        psd_phi = np.exp(1j * np.random.uniform(0, 2 * np.pi, size=psd_f.shape))
+        fft_f = np.fft.rfftfreq(n_day)
+        fft_phi = np.exp(1j * np.random.uniform(0, 2 * np.pi, size=fft_f.shape))
 
         # Figure out the indices for the lowpass filter (timescale cutoff).
-        i = np.where((psd_f >= f_cut - f_w) & (psd_f < f_cut + f_w))[0]
-        if len(i) < 2:
+        i_c = int(np.abs(fft_f - f_cut).argmin())
+        i_0 = i_c - int(cutoff_width / 2)
+        i = [j for j in range(max(i_0, 0), max(i_0 + cutoff_width, 0))]
+        if len(i) == 0 or i[-1] < 1:
             i = [1, 2]
             print("Timescale of %d too big for %s. Adjusting." %\
                   (timescale, self.id))
         i_w = np.max(i) - np.min(i)
-        i_0 = np.min(i)
-        i_m = np.median(i)
+        i_m = np.max(i)
+        i_w = cutoff_width - 1
+        if i_w < 1:
+            i_w = 1
 
         # Create the PSD: using 1/f noise as specified by f_idx, and with a
         # cosine-squared low-pass filter, with random phases.
-        psd = np.zeros(psd_f.shape, dtype=complex)
-        psd[1:] = psd_f[1:]**f_idx
-        psd[psd_f >= f_cut + f_w] = 0.0
-        psd[i] *= (np.cos(0.5 * np.pi * (i - i_0) / i_w)**2)[0]
-        psd *= psd_phi
+        fft = np.zeros(fft_f.shape, dtype=complex)
+        fft[1:] = fft_f[1:]**f_idx
+        fft[i_m:] = 0.0
+        fft[i] *= (np.cos(0.5 * np.pi * (i - np.float64(i_0)) / i_w)**2)
+        fft *= fft_phi
 
         # FFT to get the synthetic light curve. Normalise it so that it has the
         # same average and variance as the original.
-        syn_raw = np.fft.irfft(psd)
+        syn_raw = np.fft.irfft(fft)
         if syn_raw.std() == 0:
             print("Note: %s has flat light curve." % self.id)
         else:
@@ -463,15 +498,25 @@ class LightCurve(object):
 
         # Create a simulated replacement by drawing around the synthetic light
         # curve with the original light curves uncertainties.
-        ret = []
         assert(n_realisation > 0)
-        for r in range(n_realisation):
-            i = (self.t - self.t[0]).astype(int)
-            syn = syn_raw[i] + np.random.normal(0, self.df)
-            ret.append(self.__class__(self.t, syn, self.df, self.id,
-                                      self.t_unit, self.f_unit))
-        return ret if n_realisation > 1 else ret[0]
-        
+        i = (self.t - self.t[0]).astype(int)
+        if in_place == False:
+            result = []
+            for r in range(n_realisation):
+                syn = syn_raw[i] + np.random.normal(0, self.df)
+                result.append(self.__class__(self.t, syn, self.df, self.id,
+                                             self.t_unit, self.f_unit))
+            ret = result if n_realisation > 1 else result[0]
+        else:
+            assert(n_realisation == 1)
+            self.f = syn_raw[i] + np.random.normal(0, self.df)
+            ret = self
+        if return_fft:
+            return ret, fft, fft_f
+        else:
+            return ret
+
+
 
 class LightCurveEnsemble(object):
     """Stores and analyses groups of light curves.
@@ -521,6 +566,7 @@ class LightCurveEnsemble(object):
         self.t_n = None
         self.rem_id = []
         self._name = None
+        self.remove_mode = remove_mode
         
         if align:
             # Find all possible times. Our algorithm is probably not as 
@@ -577,6 +623,58 @@ class LightCurveEnsemble(object):
         lc = read_all(path, freq, ar, pattern, omit, mask, parse_name)
         return cls(lc, align, min_t_n, min_length, time_range)
 
+    def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
+                 min_n_t=5, n_realisation=1, in_place=False):
+        """Create an ensemple synthetic light curve based on this ensemble.
+
+        The synthetic light curves are constructed as described in the
+        `LightCurve.simulate` docstring.
+
+        Parameters
+        ----------
+        timescale : float
+            The minimum timescale for the light curve. It defines a cutoff in
+            frequency space, above which the power is zero (with a smooth
+            transition to zero defined by `cutoff_width`.
+        cutoff_width : float
+            The frequency cutoff goes to zero as a cosine, with a width
+            specified by this parameter, in units of the minimum Fourier
+            frequency.
+        f_idx : float
+            Below the frequency cutoff, the power spectrum has a powerlaw shape,
+            f**f_idx
+        min_n_t : int
+            If the number of timestamps for a lightcurve is less than
+            `min_n_t`, it is listed as `None`.
+        n_realisation : int
+            If > 1, then return a list of ensembles, where the underlying
+            light curves do not vary from ensemble to ensemble but have
+            different, random errors.
+        in_place : bool
+            If True, replace the current light curve with the simulation. This
+            cannot be True if `n_realisation` > 1.
+
+        Returns
+        -------
+        A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
+        instances if `n_realization` > 1, or `self` if `in_place` is True.
+        """
+        if in_place == False:
+            sim_t = [l.simulate(timescale, cutoff_width, f_idx, min_n_t,
+                                n_realisation) for l in self.lightcurve]
+            if n_realisation > 1:
+                sim = [list(l) for l in zip(*sim_t)]
+                ret = []
+                for s in sim:
+                    ret.append(self.__class__(s))
+            else:
+                ret = self.__class__(sim)
+            return ret
+        else:
+            for l in self.lightcurve:
+                if l is not None:
+                    l.simulate(timescale, timescale_w, f_idx, min_n_t, 1, True)
+            return self
 
     @classmethod
     def random_draw(cls, orig):
@@ -588,7 +686,7 @@ class LightCurveEnsemble(object):
         self.n_t_each = copy.deepcopy(orig.n_t_each)
         return self
 
-    def spline_filter(self, knot_space, in_place=False):
+    def spline_filter(self, knot_space, in_place=False, remove_mode=None):
         """High pass filter the light curves by subtracting a best-fit spline.
 
         Parameters
@@ -599,6 +697,11 @@ class LightCurveEnsemble(object):
             If True, then the ensemble will be replaced with the filtered
             version. If False, a new class instance will be created with the
             filtered versions and returned by this method.
+        remove_mode : "delete" or "None"
+            If "delete", then any light curves that are rejected from the
+            ensemble are deleted. If "None", then a rejected light curve results
+           in the resulting entry in the `lightcurve` attribute being set to
+           `None`.
 
         Returns
         -------
@@ -606,6 +709,24 @@ class LightCurveEnsemble(object):
         """
         lc = [l.spline_filter(knot_space, in_place) if l is not None else None \
               for l in self.lightcurve]
+        rem = []
+        for i, l in enumerate(lc):
+            if l is None:
+                rem.append(i)
+            elif l.f.shape[0] == 0:
+                rem.append(i)
+        if remove_mode == "delete":
+            for r in sorted(rem, reverse=True):
+                if in_place:
+                    del(self.lightcurve[r])
+                else:
+                    del lc[r]
+        else:
+            for r in rem:
+                if in_place:
+                    self.lightcurve[r] = None
+                else:
+                    lc[r] = None
         
         if not in_place:
             return self.__class__(lc, align=False)
@@ -780,14 +901,16 @@ class LightCurveEnsemble(object):
         return m.max()
 
 def make_deriv(l, max_dt=1e9):
+    if l is None:
+        return None
     i = np.nonzero(l.f)
     t = (0.5 * (l.t[i] + np.roll(l.t[i], 1)))[1:]
     dt = np.diff(l.t[i])
     f = np.diff(l.f[i])
     df = np.sqrt(0.5 * (l.df[i]**2 + l.df[i]))[1:]
     j = np.where(dt < max_dt)
-    return LightCurve(t[j], f[j], df[j], name=l.name, freq=l.freq, ar=l.ar,
-                      do_blacklist=False, splined=l.splined)
+    return LightCurve(t[j], f[j], df[j], id=l.id, t_unit=l.t_unit, 
+                      f_unit=l.f_unit)
 
 def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
              mask=True, parse_name=True):
