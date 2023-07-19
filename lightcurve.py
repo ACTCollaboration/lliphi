@@ -32,8 +32,10 @@ season_def = {"s13" : np.array([56352, 56717]),
               "s20" : np.array([58880, 59238]),
               "s21" : np.array([59238, 59639])}
 
-freq_arr_all = [("f150", "ar2"),
+freq_arr_all = [("f150", "ar1"),
+                ("f150", "ar2"),
                 ("f090", "ar3"),
+                ("f150", "ar3"),
                 ("f150", "ar4"),
                 ("f220", "ar4"),
                 ("f090", "ar5"),
@@ -75,10 +77,19 @@ class LightCurveID(object):
 
         # Parse coordinates.
         if ra is None:
-            ra = 15 * (float(name[-11:-9]) + float(name[-9:-5]) / 60.0)
+            try:
+                ra = 15 * (float(name[-11:-9]) + float(name[-9:-5]) / 60.0)
+            except ValueError:
+                pass
         if dec is None:
-            dec = float(name[-4:-2]) + float(name[-2:]) / 60.0
-        self.coord = SkyCoord(ra=ra*u.degree, dec=dec*u.degree)
+            try:
+                dec = float(name[-4:-2]) + float(name[-2:]) / 60.0
+            except ValueError:
+                pass
+        if ra and dec:
+            self.coord = SkyCoord(ra=ra*u.degree, dec=dec*u.degree)
+        else:
+            self.coord = None
 
     def __str__(self):
         return "%s:%s-%s" % (self.name, self.ar, self.freq)
@@ -158,7 +169,7 @@ class LightCurve(object):
 
     @classmethod
     def from_file(cls, path, mask=True, name=None, freq=None, ar=None,
-                  parse_name=True):
+                  parse_name=True, to_mjd=True):
         """ Load a light curve from a file.
 
         Parameters
@@ -199,18 +210,25 @@ class LightCurve(object):
         r = np.loadtxt(path, unpack=True)
         if len(r.shape) == 1:
             # Case where there is only one row in the file …
-            t = np.array([astropy.time.Time(r[0], format="unix").mjd])
+            if to_mjd:
+                t = np.array([astropy.time.Time(r[0], format="unix").mjd])
+            else:
+                t = np.array(r[0])
             f = np.array([r[1]])
             df = np.array([r[2]])
         else:
-            t = astropy.time.Time(r[0], format="unix").mjd
+            if to_mjd:
+                t = astropy.time.Time(r[0], format="unix").mjd
+            else:
+                t = r[0]
             f = r[1]
             df = r[2]
 
         if mask is not False:
             if mask == True:
-                mask = [i for i in range(r.shape[0] - 3)]
-            mask = [i + 3 for i in mask]
+                mask = [3, 6]
+            else:
+                raise RuntimeError("Custom mask not yet implemented.")
             flag = (r[mask] != 0).all(axis=0)
             t = t[flag]
             f = f[flag]
@@ -262,7 +280,8 @@ class LightCurve(object):
         self.idf = np.delete(self.idf, rem)
 
     def write(self, dest, colhead=True, namehead=False, namehead_prefix=None,
-              bspline=None, zero_weight=False):
+              bspline=None, zero_weight=False, open_mode="w", header="",
+              footer=""):
         """Write the lightcurve to a file.
 
         Parameters
@@ -286,8 +305,16 @@ class LightCurve(object):
             smallest and largest timestamp, inclusive.
         zero_weight : bool, default=False
             If True, then write even points with zero weight (`w` == 0).
+        open_mode : str
+            One of "a" or "w", to determine whether the `prefix`+`all.dat` is
+            overwritten or appended to.
+        header : str
+            A string to write at the beginning.
+        footer : str
+            A string to write at the end.
         """
-        fp = open(dest, "w") if isinstance(dest, str) else dest
+        fp = open(dest, open_mode) if isinstance(dest, str) else dest
+        fp.write(header)
         if namehead:
             fp.write("# %s%s\n" % (namehead_prefix, self.id))
         if colhead:
@@ -309,6 +336,7 @@ class LightCurve(object):
                 if self.w[i] or zero_weight:
                     fp.write("%g %g %g %g\n" % (self.t[i], self.f[i],
                                                 self.df[i], self.w[i]))
+        fp.write(footer)
         if isinstance(dest, str):
             fp.close()
 
@@ -409,8 +437,13 @@ class LightCurve(object):
         i = np.nonzero(self.f)
         return self.f[i]
 
+    def df_nonzero(self):
+        i = np.nonzero(self.df)
+        return self.df[i]
+
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
-                 min_n_t=5, n_realisation=1, in_place=False, return_fft=False):
+                 min_n_t=5, n_realisation=1, in_place=False, return_fft=False,
+                 return_raw=False):
         """Create a synthetic light curve based on this light curve.
 
         The synthetic light curve is created from a power spectrum specified in
@@ -443,6 +476,8 @@ class LightCurve(object):
         return_fft : bool
             If True, then return the light curve in Fourier space that was used
             to generate it.
+        return_raw : bool
+            If True, then return the full light curve with no gaps or errobars.
 
         Returns
         -------
@@ -450,11 +485,15 @@ class LightCurve(object):
         `n_realization` > 1, or `self` if `in_place` is True, or None if
         `min_n_t` is not satisfied. If `return_fft` is True, then return a tuple
         with the Fourier transform as the second element and its frequencies as
-        the third.
+        the third; if `return_raw` is True, then return a tuple of timestamps
+        and full, synthetic lightcurve.
         """
 
         if self.t.shape[0] < min_n_t:
             return None
+        if timescale <= 2:
+            raise ValueError("The timescale cannot be less than Nyquist " +
+                             "(i.e., timescale must be > 2)")
 
         n_day = int(self.t[-1] - self.t[0]) + 2
         f_cut = 1.0 / timescale
@@ -468,12 +507,12 @@ class LightCurve(object):
         # Figure out the indices for the lowpass filter (timescale cutoff).
         i_c = int(np.abs(fft_f - f_cut).argmin())
         i_0 = i_c - int(cutoff_width / 2)
-        i = [j for j in range(max(i_0, 0), max(i_0 + cutoff_width, 0))]
+        i = [j for j in range(max(i_0, 0), 
+                              min(i_0 + cutoff_width, fft_f.shape[0]))]
         if len(i) == 0 or i[-1] < 1:
             i = [1, 2]
             print("Timescale of %d too big for %s. Adjusting." %\
                   (timescale, self.id))
-        i_w = np.max(i) - np.min(i)
         i_m = np.max(i)
         i_w = cutoff_width - 1
         if i_w < 1:
@@ -493,8 +532,11 @@ class LightCurve(object):
         if syn_raw.std() == 0:
             print("Note: %s has flat light curve." % self.id)
         else:
-            syn_raw *= self.f.std() / syn_raw.std()
-        syn_raw += self.f.mean()
+            syn_raw *= self.f_nonzero().std() / syn_raw.std()
+        syn_raw += self.f_nonzero().mean()
+
+        # Make sure it is positive!
+        syn_raw -= min(0, np.min(syn_raw))
 
         # Create a simulated replacement by drawing around the synthetic light
         # curve with the original light curves uncertainties.
@@ -511,10 +553,12 @@ class LightCurve(object):
             assert(n_realisation == 1)
             self.f = syn_raw[i] + np.random.normal(0, self.df)
             ret = self
+        if return_fft and return_raw:
+            raise RuntimeError("You cannot return both FFT and raw.")
         if return_fft:
             return ret, fft, fft_f
         else:
-            return ret
+            return ret, np.arange(self.t[0], self.t[-1], 1.0), syn_raw
 
 
 
@@ -673,14 +717,14 @@ class LightCurveEnsemble(object):
         else:
             for l in self.lightcurve:
                 if l is not None:
-                    l.simulate(timescale, timescale_w, f_idx, min_n_t, 1, True)
+                    l.simulate(timescale, cutoff_width, f_idx, min_n_t, 1, True)
             return self
 
     @classmethod
     def random_draw(cls, orig):
-        n = len(orig.light_curve)
+        n = len(orig.lightcurve)
         sel = np.random.randint(0, n, n).tolist()
-        self = cls([orig.light_curve[i] for i in sel])
+        self = cls([orig.lightcurve[i] for i in sel])
         self.n_t = orig.n_t
         self.t = copy.deepcopy(orig.t)
         self.n_t_each = copy.deepcopy(orig.n_t_each)
@@ -735,7 +779,8 @@ class LightCurveEnsemble(object):
             # filters return `None` if `in_place` is True.
             return None
 
-    def write(self, prefix, individual=False, bspline=False, zero_weight=False):
+    def write(self, prefix, individual=False, bspline=False, zero_weight=False,
+              open_mode="w", header="", footer=""):
         """Write the ensemble of lightcurves to (a) file(s).
         All light curves are written to a single file, separated by two newlines
         and a comment line with the `id` of the next light curve. Optionally,
@@ -757,8 +802,16 @@ class LightCurveEnsemble(object):
             smallest and largest timestamp, inclusive.
         zero_weight : bool, default=False
             If True, then write even points with zero weight (`w` == 0).
+        open_mode : str
+            One of "a" or "w", to determine whether the `prefix`+`all.dat` is
+            overwritten or appended to.
+        header : str
+            A string to write at the beginning.
+        footer : str
+            A string to write at the end.
         """
-        fp = open("%sall.dat" % prefix, "w")
+        fp = open("%sall.dat" % prefix, open_mode)
+        fp.write(header)
         fp.write("# time flux d_flux weight\n")
         for i, lc in enumerate(self.lightcurve):
             if lc is not None:
@@ -770,12 +823,14 @@ class LightCurveEnsemble(object):
             fp.write("\n\n")
             if individual and lc is not None:
                 lc.write("%s%s.dat" % (prefix, lc.id), bspline=bspline,
-                         zero_weight=zero_weight)
+                         zero_weight=zero_weight, open_mode=open_mode,
+                         header=header, footer=footer)
+        fp.write(footer)
         fp.close()
 
     def write_var_histogram(self, path, bins="auto"):
         v = []
-        for lc in self.light_curve:
+        for lc in self.lightcurve:
             if lc is None:
                 continue
             f = lc.f[np.nonzero(lc.f)]
@@ -787,40 +842,78 @@ class LightCurveEnsemble(object):
             fp.write("%g %g\n" % (vv + dv2, hh))
         fp.close()
 
-    def multiply(self, factor):
-        for lc in self.light_curve:
-            if lc is None:
-                 continue
-            lc.f *= common_mode
-            lc.df *= common_mode
-            lc._bspline = None  # Reset!
+    def solve_common_mode(self, n_bootstrap=17, percentile=[68.0, 95.0],
+                          n_iter=3):
+        """Solve for the common mode of this ensemble.
 
-    def solve_common_mode(self, fit_order=1):
-        d = np.array([lc.f for lc in self.light_curve if lc is not None])
-        w = np.array([lc.w for lc in self.light_curve if lc is not None])
-        g = np.ones(self.n_t)
-        for i in range(n_iter):
-            g_tile = np.tile(g, (self.n_lc, 1))
-            avg = np.sum(w * d * g_tile, axis=1) /\
-                  np.sum(w * g_tile * g_tile, axis=1)
-            avg_tile = np.transpose(np.tile(avg, (self.n_t, 1)))
-            g = np.sum(w * d * avg_tile, axis=0) /\
-                np.sum(w * avg_tile * avg_tile, axis=0)
+        Parameters
+        ----------
+        n_boostrap : int
+            The number of boostrap iterations used to estimate the uncertainty.
+            To make the median straightforward, this is always rounded up to an
+            odd number.
+        percentile : list of floats
+            Which percentiles to return uncertainties for.
+        n_iter : int
+            Number times to iterate to get the solution; even one iteration
+            seems to work, but three is probably a safe bet pending further
+            investigation.
+        
+        Returns
+        -------
+        A tuple of: the gain (i.e., common mode), the average (not physically
+        meaningful but can be a good diagnostic), the median value from the
+        bootstrap, and a list of the upper and lower uncertainties of the gains
+        for each requested percentile.
+        """
+        # Force boostraps to be odd, and calculate indices for median and
+        # percentiles.
+        if n_bootstrap % 2 == 0:
+            n_bootstrap += 1
+        i_m = int(np.floor(n_bootstrap * 0.5))
+        i_p = [[int(np.ceil(n_bootstrap * (0.5 - 0.5 * x / 100.0))), 
+                int(np.floor(n_bootstrap * (0.5 + 0.5 * x / 100.0)))] \
+               for x in percentile]
 
-        # Do a fit. See https://docs.scipy.org/doc/scipy/reference/reference/\
-        #               generated/scipy.linalg.lstsq.html#scipy.linalg.lstsq
-        try:
-            mm = self.t[:, np.newaxis]**np.arange(fit_order + 1)
-            p, res, rnk, s = lstsq(mm, g)
-        except ValueError:
-            p = np.zeros(fit_order + 1)
-    
-        return g, avg, p
+        # Prepare and run the fit.
+        n = len(self.lightcurve)
+        d = np.array([l.f for l in self.lightcurve if l is not None])
+        w = np.array([l.w for l in self.lightcurve if l is not None])
+        g = np.ones((n_bootstrap + 1, self.t.shape[0]))
+        avg = np.zeros((n_bootstrap + 1, n))
+        for i in range(n_bootstrap + 1):
+            if i == 0:
+                # First time in loop is the fit to the actual ensemble.
+                j = [jj for jj in range(n)]
+            else:
+                # Subsequent loops we resample with replacement for the
+                # bootstrap.
+                for i_check in range(100):
+                    j = np.random.randint(0, n, n).tolist()
+                    # Sometimes you happen to get a row with all zero weights,
+                    # which causes the fit to fail. If this happens, resample
+                    # the boostrap.
+                    if not np.any(np.all(w[j,:] == 0, axis=0)):
+                        break
+                if i_check == 99:
+                    raise RuntimeError("Cannot get common mode to work!")
+            for k in range(n_iter):
+                g_tile = np.tile(g[i,:], (n, 1))
+
+                avg[i,:] = np.sum(w[j,:] * d[j,:] * g_tile, axis=1) /\
+                           np.sum(w[j,:] * g_tile * g_tile, axis=1)
+                avg_tile = np.transpose(np.tile(avg[i,:], (self.t.shape[0], 1)))
+                g[i,:] = np.sum(w[j,:] * d[j,:] * avg_tile, axis=0) /\
+                         np.sum(w[j,:] * avg_tile * avg_tile, axis=0)
+
+        g[1:].sort(axis=0)
+        return g[0,:], avg[0,:], g[i_m,:], np.cov(np.transpose(g[1:,:])), \
+               [[g[p[0],:], g[p[1],:]] for p in i_p]
 
     def find_name(self, name):
         if not self._name:
-            self._name = [lc.name for lc in self.light_curve if lc is not None]
-        return self.light_curve[self._name.index(name)]
+            self._name = [lc.name for lc in self.lightcurve if lc is not None]
+        return self.lightcurve[self._name.index(name)]
 
     def correlation(self, use_snr=False, fill_none=False, min_periods=1,
                     random_test=False):
@@ -887,17 +980,17 @@ class LightCurveEnsemble(object):
                            if l is not None])
 
         if False:
-            print([l.name for l in self.light_curve if l is not None])
+            print([l.name for l in self.lightcurve if l is not None])
             print(a)
         a[np.where(ai == 0)] = np.nan
         return pd.DataFrame(a).T.corr(min_periods=min_periods).values
 
     def t_min(self):
-        m = np.array([l.t.min() for l in self.light_curve])
+        m = np.array([l.t.min() for l in self.lightcurve])
         return m.min()
 
     def t_max(self):
-        m = np.array([l.t.max() for l in self.light_curve])
+        m = np.array([l.t.max() for l in self.lightcurve])
         return m.max()
 
 def make_deriv(l, max_dt=1e9):
@@ -997,3 +1090,13 @@ def graveyard():
                           (len(rem), "" if len(rem) == 1 else "s", self.name))
             except KeyError:
                 pass
+
+#   THe following used to be in LightCurve.
+#     def multiply(self, factor):
+        for lc in self.lightcurve:
+            if lc is None:
+                 continue
+            lc.f *= common_mode
+            lc.df *= common_mode
+            lc._bspline = None  # Reset!
+
