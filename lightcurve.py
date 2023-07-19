@@ -557,8 +557,10 @@ class LightCurve(object):
             raise RuntimeError("You cannot return both FFT and raw.")
         if return_fft:
             return ret, fft, fft_f
-        else:
+        elif return_raw:
             return ret, np.arange(self.t[0], self.t[-1], 1.0), syn_raw
+        else:
+            return ret
 
 
 
