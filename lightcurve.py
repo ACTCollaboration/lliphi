@@ -279,6 +279,75 @@ class LightCurve(object):
         self.w = np.delete(self.w, rem)
         self.idf = np.delete(self.idf, rem)
 
+    def bin(self, bin_width, in_place=False, err_method="quadrature"):
+        """Bin data points together.
+        If there is a gap in the data larger than the bin width, then the next
+        bin width will start where the data restart. Consequently, the bins are
+        not necessarily evenly spaced.
+
+        Parameters
+        ----------
+        bin_width : float
+            The width of bins.
+        in_place : boolean
+            If True, then replace the data in this light curve with the binned
+            version; otherwise, return a new light curve.
+        err_method : str
+            One of: "std" to use the standard deviation of all the points in the
+            bin as the new error, "mean" to use the mean value of the errorbars
+            in a bin divided by the square root of their number as the
+            error, "quadrature" to add "std" and "mean" in
+            quadrature and use that.
+        """
+        t = self.t[0] - self.t[0] % bin_width
+        bin_t = []
+        bin_f = []
+        bin_df = []
+        nz = np.nonzero(self.f)
+        while t < self.t[-1]:
+            i = np.where((self.t >= t) & (self.t < t + bin_width))
+            n = len(i[0])
+            if n == 0:
+                t = self.t[(self.t > t).argmax()]
+                t -= t % bin_width
+            else:
+                i_nz = [k for k in i[0] if k in nz[0]]
+                bin_t.append(t + bin_width / 2)
+                if len(i_nz) > 0:
+                    bin_f.append(np.mean(self.f[i_nz]))
+                    if err_method == "quadrature":
+                        nn = self.f[i_nz].shape[0]
+                        e_std = np.std(self.f[i_nz])
+                        e_mean = np.mean(self.df[i_nz]) / np.sqrt(nn)
+                        e_tot = np.sqrt(e_std**2 + e_mean**2 / nn)
+                    elif err_method == "std":
+                        e_tot = np.std(self.f[i_nz])
+                    elif err_method == "mean":
+                        e_tot = np.mean(self.df[i_nz])
+                    else:
+                        raise RuntimeError("The err_method parameter must be "
+                                           "one of quadrature, std or mean")
+                    bin_df.append(e_tot)
+                else:
+                    bin_f.append(0)
+                    bin_df.append(0)
+                t += bin_width
+        bin_t = np.array(bin_t)
+        bin_f = np.array(bin_f)
+        bin_df = np.array(bin_df)
+        if in_place:
+            self.t = bin_t
+            self.f = bin_f
+            self.df = bin_df
+            self.w = np.divide(1.0, self.df**2, out=np.zeros_like(self.df),
+                               where=self.df != 0)
+            self.idf = np.divide(1.0, self.df, out=np.zeros_like(self.df),
+                                 where=self.df != 0)
+            return self
+        else:
+            return self.__class__(bin_t, bin_f, bin_df, id=self.id,
+                                  t_unit=self.t_unit, f_unit=self.f_unit)
+
     def write(self, dest, colhead=True, namehead=False, namehead_prefix=None,
               bspline=None, zero_weight=False, open_mode="w", header="",
               footer=""):
@@ -552,6 +621,12 @@ class LightCurve(object):
         else:
             assert(n_realisation == 1)
             self.f = syn_raw[i] + np.random.normal(0, self.df)
+
+            # When the timestamps have been forced/aligned in an ensemble,
+            # there will be points with no data; make sure these still have no
+            # data.
+            j = np.nonzero(self.df == 0)
+            self.f[j] = 0
             ret = self
         if return_fft and return_raw:
             raise RuntimeError("You cannot return both FFT and raw.")
@@ -721,6 +796,42 @@ class LightCurveEnsemble(object):
                 if l is not None:
                     l.simulate(timescale, cutoff_width, f_idx, min_n_t, 1, True)
             return self
+
+    def bin(self, bin_width, in_place=False, err_method="quadrature"):
+        """Bin data points together.
+        If there is a gap in the data larger than the bin width, then the next
+        bin width will start where the data restart. Consequently, the bins are
+        not necessarily evenly spaced.
+
+        Parameters
+        ----------
+        bin_width : float
+            The width of bins.
+        in_place : boolean
+            If True, then replace the data in the ensemble's light curves with 
+            the binned version; otherwise, return a new ensemble.
+        err_method : str
+            One of: "std" to use the standard deviation of all the points in the
+            bin as the new error, "mean" to use the mean value of the errorbars
+            in a bin divided by the square root of their number as the
+            error, "quadrature" to add "std" and "mean" in
+            quadrature and use that.
+        """
+        new_l = []
+        for l in self.lightcurve:
+            new_l.append(l.bin(bin_width, in_place, err_method))
+        if in_place:
+            ret = self
+        else:
+            ret = self.__class__(new_l, align=False)
+        if self.t is not None:
+            # It should be the case that they all have the same timestamps,
+            # because they will have previously been aligned.
+            ret.t = copy.deepcopy(self.lightcurve[0].t)
+            ret.t_n = np.array([np.sum(np.array([1 if f else 0 for f in l.f])) \
+                               for l in ret.lightcurve])
+        return ret
+
 
     @classmethod
     def random_draw(cls, orig):
@@ -901,15 +1012,15 @@ class LightCurveEnsemble(object):
                     raise RuntimeError("Cannot get common mode to work!")
             for k in range(n_iter):
                 g_tile = np.tile(g[i,:], (n, 1))
-
                 avg[i,:] = np.sum(w[j,:] * d[j,:] * g_tile, axis=1) /\
                            np.sum(w[j,:] * g_tile * g_tile, axis=1)
                 avg_tile = np.transpose(np.tile(avg[i,:], (self.t.shape[0], 1)))
                 g[i,:] = np.sum(w[j,:] * d[j,:] * avg_tile, axis=0) /\
                          np.sum(w[j,:] * avg_tile * avg_tile, axis=0)
 
+        cov = np.cov(np.transpose(g[1:,:]))
         g[1:].sort(axis=0)
-        return g[0,:], avg[0,:], g[i_m,:], np.cov(np.transpose(g[1:,:])), \
+        return g[0,:], avg[0,:], g[i_m,:], cov, \
                [[g[p[0],:], g[p[1],:]] for p in i_p]
 
     def find_name(self, name):
@@ -1069,6 +1180,12 @@ def parse_freq_arr(string):
             ret.append((fa.split("-")[0], fa.split("-")[1]))
         return ret
 
+def histogram_helper(arr, bin_size, path, header=""):
+    b0 = np.floor(np.min(arr) / bin_size) * bin_size
+    hist_bin = np.arange(b0, np.max(arr) + bin_size, bin_size)
+    hist, _ = np.histogram(arr, bins=hist_bin)
+    np.savetxt(path, np.transpose([(hist_bin + 0.5 * bin_size)[:-1], hist]),
+               fmt="%g %d", header=header)
 
 def graveyard():
         # Remove blacklisted points.
