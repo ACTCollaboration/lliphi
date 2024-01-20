@@ -226,7 +226,7 @@ class LightCurve(object):
 
         if mask is not False:
             if mask == True:
-                mask = [3, 6]
+                mask = [3, 4]
             else:
                 raise RuntimeError("Custom mask not yet implemented.")
             flag = (r[mask] != 0).all(axis=0)
@@ -560,12 +560,14 @@ class LightCurve(object):
 
         if self.t.shape[0] < min_n_t:
             return None
-        if timescale <= 2:
-            raise ValueError("The timescale cannot be less than Nyquist " +
-                             "(i.e., timescale must be > 2)")
+        if timescale < 0:
+            raise ValueError("The timescale cannot be negative.")
 
         n_day = int(self.t[-1] - self.t[0]) + 2
-        f_cut = 1.0 / timescale
+        if timescale > 2:
+            f_cut = 1.0 / timescale
+        else:
+            f_cut = 0
         if cutoff_width % 2 == 0:
             cutoff_width += 1
 
@@ -574,15 +576,21 @@ class LightCurve(object):
         fft_phi = np.exp(1j * np.random.uniform(0, 2 * np.pi, size=fft_f.shape))
 
         # Figure out the indices for the lowpass filter (timescale cutoff).
-        i_c = int(np.abs(fft_f - f_cut).argmin())
+        if timescale > 2:
+            i_c = int(np.abs(fft_f - f_cut).argmin())
+        else:
+            i_c = fft_f.shape[0]
         i_0 = i_c - int(cutoff_width / 2)
         i = [j for j in range(max(i_0, 0), 
                               min(i_0 + cutoff_width, fft_f.shape[0]))]
-        if len(i) == 0 or i[-1] < 1:
-            i = [1, 2]
-            print("Timescale of %d too big for %s. Adjusting." %\
-                  (timescale, self.id))
-        i_m = np.max(i)
+#        if (len(i) == 0 or i[-1] < 1) and timescale > 2:
+#            i = [1, 2]
+#            print("Timescale of %d too big for %s. Adjusting." %\
+#                  (timescale, self.id))
+        if len(i) > 0:
+            i_m = np.max(i)
+        else:
+            i_m = fft_f.shape[0]
         i_w = cutoff_width - 1
         if i_w < 1:
             i_w = 1
@@ -711,26 +719,32 @@ class LightCurveEnsemble(object):
             i = np.array(self.t).argsort()
             self.t = np.array(self.t)[i]
             self.t_n = np.array(self.t_n)[i]
+#            print([(tt, nn) for tt, nn in zip(self.t, self.t_n)])
             i = self.t_n >= min_t_n
             self.t = self.t[i]
             self.t_n = self.t_n[i]
 
-            # Add missing times to all light curves with zero weight, but remove
-            # light curves with too few measurements.
-            rem = []
-            for i, lc in enumerate(self.lightcurve):
-                if lc is None:
-                    continue
+        # Add missing times to all light curves with zero weight (if times are
+        # being aligned, but remove light curves with too few measurements.
+        rem = []
+        for i, lc in enumerate(self.lightcurve):
+            if lc is None:
+                continue
+            if align:
                 lc.force_times(self.t)
                 if self.t.shape[0] - np.count_nonzero(lc.f == 0) < min_length:
                     rem.append(i)
                     self.rem_id.append(lc.id)
-            if remove_mode == "delete":
-                for r in sorted(rem, reverse=True):
-                    del self.lightcurve[r]
             else:
-                for r in rem:
-                    self.lightcurve[r] = None
+                if lc.t.shape[0] < min_length:
+                    rem.append(i)
+                    self.rem_id.append(lc.id)
+        if remove_mode == "delete":
+            for r in sorted(rem, reverse=True):
+                del self.lightcurve[r]
+        else:
+            for r in rem:
+                self.lightcurve[r] = None
 
     @classmethod
     def from_path(cls, path, align=True, min_t_n=1, min_length=1,
@@ -753,17 +767,18 @@ class LightCurveEnsemble(object):
 
         Parameters
         ----------
-        timescale : float
+        timescale : float or array of floats
             The minimum timescale for the light curve. It defines a cutoff in
             frequency space, above which the power is zero (with a smooth
-            transition to zero defined by `cutoff_width`.
+            transition to zero defined by `cutoff_width`. If an array, one
+            timescale per light curve is expected.
         cutoff_width : float
             The frequency cutoff goes to zero as a cosine, with a width
             specified by this parameter, in units of the minimum Fourier
             frequency.
-        f_idx : float
+        f_idx : float or array of floats
             Below the frequency cutoff, the power spectrum has a powerlaw shape,
-            f**f_idx
+            f**f_idx. If an array, one value per light curve is expected.
         min_n_t : int
             If the number of timestamps for a lightcurve is less than
             `min_n_t`, it is listed as `None`.
@@ -780,7 +795,19 @@ class LightCurveEnsemble(object):
         A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
         instances if `n_realization` > 1, or `self` if `in_place` is True.
         """
+        if isinstance(timescale, list):
+            if len(timescale) != len(self.lightcurve):
+                raise ValueError("The number of timescales must equal the "
+                                 "number of light curves.")
+        if isinstance(f_idx, list):
+            if len(f_idx) != len(self.lightcurve):
+                raise ValueError("The number of f_idx's must equal the "
+                                 "number of light curves.")
+
         if in_place == False:
+            if isinstance(timescale, list) or isinstance(f_idx, list):
+                raise RuntimeError("Non-scalar timescales/f_idx not "
+                                   "implemented in this branch yet.")
             sim_t = [l.simulate(timescale, cutoff_width, f_idx, min_n_t,
                                 n_realisation) for l in self.lightcurve]
             if n_realisation > 1:
@@ -792,9 +819,13 @@ class LightCurveEnsemble(object):
                 ret = self.__class__(sim)
             return ret
         else:
-            for l in self.lightcurve:
+            if not isinstance(timescale, list):
+                timescale = [timescale] * len(self.lightcurve)
+            if not isinstance(f_idx, list):
+                f_idx = [f_idx] * len(self.lightcurve)
+            for l, ts, ff in zip(self.lightcurve, timescale, f_idx):
                 if l is not None:
-                    l.simulate(timescale, cutoff_width, f_idx, min_n_t, 1, True)
+                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True)
             return self
 
     def bin(self, bin_width, in_place=False, err_method="quadrature"):
