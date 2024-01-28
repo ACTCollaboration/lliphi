@@ -512,7 +512,8 @@ class LightCurve(object):
 
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
                  min_n_t=5, n_realisation=1, in_place=False, return_fft=False,
-                 return_raw=False):
+                 return_raw=False, rseed_hash=None, t_range=None,
+                 std=None, mean=None):
         """Create a synthetic light curve based on this light curve.
 
         The synthetic light curve is created from a power spectrum specified in
@@ -547,6 +548,22 @@ class LightCurve(object):
             to generate it.
         return_raw : bool
             If True, then return the full light curve with no gaps or errobars.
+        rseed_hash : int or None
+            If not None, then set the random seed to the hash of the object name
+            plus rseed_hash: this is done for generating the lightcurve, but the
+            seed is reset randomly for drawing the scattered points around the
+            lightcurve. This allows multiple realisations of the same underlying
+            light curve.
+        t_range: [float, float] or None
+            If not None, the generate the light curve on t_range rather than the
+            earliest and latest times in the actual light curve.
+        std: float or None
+            If not None, then set the variance of the curve to this value rather
+            than using the variance of the original light curve.
+        mean: float or None
+            If not None, then set the mean of the curve to this value rather
+            than using the mean of the original light curve. Note: you may get
+            negative values in the light curve.
 
         Returns
         -------
@@ -563,13 +580,22 @@ class LightCurve(object):
         if timescale < 0:
             raise ValueError("The timescale cannot be negative.")
 
-        n_day = int(self.t[-1] - self.t[0]) + 2
+        if t_range:
+            if t_range[0] > self.t[0] or t_range[1] < self.t[-1]:
+                raise ValueError("The t_range must be equal to or larger "\
+                                 "than the light curve's range.")
+            n_day = int(t_range[1] - t_range[0]) + 2
+        else:
+            n_day = int(self.t[-1] - self.t[0]) + 2
         if timescale > 2:
             f_cut = 1.0 / timescale
         else:
             f_cut = 0
         if cutoff_width % 2 == 0:
             cutoff_width += 1
+
+        if rseed_hash:
+            np.random.seed((hash(self.id.name) + rseed_hash) % (2**32 - 1))
 
         # Create the frequency vector and a vector of random phases.
         fft_f = np.fft.rfftfreq(n_day)
@@ -608,17 +634,27 @@ class LightCurve(object):
         syn_raw = np.fft.irfft(fft)
         if syn_raw.std() == 0:
             print("Note: %s has flat light curve." % self.id)
+        elif std:
+            syn_raw *= std / syn_raw.std()
         else:
             syn_raw *= self.f_nonzero().std() / syn_raw.std()
-        syn_raw += self.f_nonzero().mean()
 
-        # Make sure it is positive!
-        syn_raw -= min(0, np.min(syn_raw))
+        if mean:
+            syn_raw += mean
+        else:
+            syn_raw += self.f_nonzero().mean()
+
+            # Make sure it is positive!
+            syn_raw -= min(0, np.min(syn_raw))
 
         # Create a simulated replacement by drawing around the synthetic light
         # curve with the original light curves uncertainties.
+        np.random.seed()
         assert(n_realisation > 0)
-        i = (self.t - self.t[0]).astype(int)
+        if t_range:
+            i = (self.t - t_range[0]).astype(int)
+        else:
+            i = (self.t - self.t[0]).astype(int)
         if in_place == False:
             result = []
             for r in range(n_realisation):
@@ -641,7 +677,10 @@ class LightCurve(object):
         if return_fft:
             return ret, fft, fft_f
         elif return_raw:
-            return ret, np.arange(self.t[0], self.t[-1], 1.0), syn_raw
+            if t_range:
+                return ret, np.arange(t_range[0], t_range[1], 1.0), syn_raw
+            else:
+                return ret, np.arange(self.t[0], self.t[-1], 1.0), syn_raw
         else:
             return ret
 
@@ -759,7 +798,8 @@ class LightCurveEnsemble(object):
         return cls(lc, align, min_t_n, min_length, time_range)
 
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
-                 min_n_t=5, n_realisation=1, in_place=False):
+                 min_n_t=5, n_realisation=1, in_place=False, rseed_hash=None,
+                 t_range=None, std=None, mean=None):
         """Create an ensemple synthetic light curve based on this ensemble.
 
         The synthetic light curves are constructed as described in the
@@ -789,12 +829,35 @@ class LightCurveEnsemble(object):
         in_place : bool
             If True, replace the current light curve with the simulation. This
             cannot be True if `n_realisation` > 1.
+        rseed_hash : int or None
+            If not None, then set the random seed to the hash of the object name
+            plus rseed_hash: this is done for generating the lightcurve, but the
+            seed is reset randomly for drawing the scattered points around the
+            lightcurve. This allows multiple realisations of the same underlying
+            light curve.
+        std: float or [float] or None
+            If not None, then set the variance of the curve to this value rather
+            than using the variance of the original light curve. If an array,
+            there should be one per light curve in the ensemble.
+        mean: float or [float] or None
+            If not None, then set the mean of the curve to this value rather
+            than using the mean of the original light curve. Note: you may get
+            negative values in the light curves. If an array, there should be
+            one per light curve in the ensemble.
 
         Returns
         -------
         A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
         instances if `n_realization` > 1, or `self` if `in_place` is True.
         """
+        if isinstance(std, list):
+            if len(std) != len(self.lightcurve):
+                raise ValueError("The number of std's must equal the "
+                                 "number of light curves.")
+        if isinstance(mean, list):
+            if len(mean) != len(self.lightcurve):
+                raise ValueError("The number of means must equal the "
+                                 "number of light curves.")
         if isinstance(timescale, list):
             if len(timescale) != len(self.lightcurve):
                 raise ValueError("The number of timescales must equal the "
@@ -804,28 +867,36 @@ class LightCurveEnsemble(object):
                 raise ValueError("The number of f_idx's must equal the "
                                  "number of light curves.")
 
+        if not isinstance(timescale, list):
+            timescale = [timescale] * len(self.lightcurve)
+        if not isinstance(f_idx, list):
+            f_idx = [f_idx] * len(self.lightcurve)
+        if not isinstance(mean, list):
+            mean = [mean] * len(self.lightcurve)
+        if not isinstance(std, list):
+            std = [std] * len(self.lightcurve)
         if in_place == False:
-            if isinstance(timescale, list) or isinstance(f_idx, list):
-                raise RuntimeError("Non-scalar timescales/f_idx not "
-                                   "implemented in this branch yet.")
-            sim_t = [l.simulate(timescale, cutoff_width, f_idx, min_n_t,
-                                n_realisation) for l in self.lightcurve]
+            sim_l = []
+            for l, ts, ff, sstd, mmean in \
+                zip(self.lightcurve, timescale, f_idx, std, mean):
+                sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                        n_realisation, rseed_hash=rseed_hash,
+                                        t_range=t_range, std=sstd, mean=mmean))
             if n_realisation > 1:
-                sim = [list(l) for l in zip(*sim_t)]
+                sim = [list(l) for l in zip(*sim_l)]
                 ret = []
                 for s in sim:
                     ret.append(self.__class__(s))
             else:
-                ret = self.__class__(sim)
+                ret = self.__class__(sim_l, align=False)
             return ret
         else:
-            if not isinstance(timescale, list):
-                timescale = [timescale] * len(self.lightcurve)
-            if not isinstance(f_idx, list):
-                f_idx = [f_idx] * len(self.lightcurve)
-            for l, ts, ff in zip(self.lightcurve, timescale, f_idx):
+            for l, ts, ff, sstd, mmean in \
+                zip(self.lightcurve, timescale, f_idx, std, mean):
                 if l is not None:
-                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True)
+                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
+                               rseed_hash=rseed_hash, t_range=t_range,
+                               std=sstd, mean=mmean)
             return self
 
     def bin(self, bin_width, in_place=False, err_method="quadrature"):
