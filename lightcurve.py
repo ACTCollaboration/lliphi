@@ -43,6 +43,22 @@ freq_arr_all = [("f150", "ar1"),
                 ("f090", "ar6"),
                 ("f150", "ar6")]
 
+# The following are the effective frequencies for synchrotron point sources for
+# each array. From the May 2022 draft of the passbands paper (Hasselfield et
+# al).
+eff_synch_freq = {
+    "f090": {"ar3":  93.2,
+             "ar5":  96.5,
+             "ar6":  95.3},
+    "f150": {"ar1": 145.3,
+             "ar2": 145.7,
+             "ar3": 144.7,
+             "ar4": 148.3,
+             "ar5": 149.2,
+             "ar6": 147.8},
+    "f220": {"ar4": 225.0},
+}
+
 class LightCurveID(object):
     """
     A simple container for assigning a unique ID to a light curve.
@@ -63,6 +79,8 @@ class LightCurveID(object):
     dec : float, optional
         The declination of the object. If not supplied, it is parsed from
         `name`.
+    eff_freq : float
+        The effective frequency, in GHz, of the flux.
 
     Attributes
     ----------
@@ -70,10 +88,11 @@ class LightCurveID(object):
         The coordinates of the object, derived from `ra` and `dec` used to
         initialise.
     """
-    def __init__(self, name, ar, freq, ra=None, dec=None):
+    def __init__(self, name, ar, freq, ra=None, dec=None, eff_freq=None):
         self.name = name
         self.ar = ar
         self.freq = freq
+        self.eff_freq = eff_freq
 
         # Parse coordinates.
         if ra is None:
@@ -226,7 +245,7 @@ class LightCurve(object):
 
         if mask is not False:
             if mask == True:
-                mask = [3, 4]
+                mask = [3, 4] #, 5]
             else:
                 raise RuntimeError("Custom mask not yet implemented.")
             flag = (r[mask] != 0).all(axis=0)
@@ -235,11 +254,11 @@ class LightCurve(object):
             df = df[flag]
 
         if name and freq and ar:
-            id = LightCurveID(name, freq, ar)
+            id = LightCurveID(name, freq, ar, eff_freq=eff_synch_freq[freq][ar])
         else:
             id = None
     
-        return cls(t, f, df, id=LightCurveID(name, freq, ar))
+        return cls(t, f, df, id=id)
 
     def force_times(self, t_force):
         """Force the light curve to have the specified set of timestamps.
@@ -497,7 +516,7 @@ class LightCurve(object):
             f = self.f - s(self.t)
             if in_place:
                 self.f = f
-                return None
+                return self
             else:
                 return self.__class__(self.t, f, self.df, id=self.id, 
                                       t_unit=self.t_unit, f_unit=self.f_unit)
