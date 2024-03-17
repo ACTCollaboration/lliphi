@@ -245,7 +245,7 @@ class LightCurve(object):
 
         if mask is not False:
             if mask == True:
-                mask = [3, 4] #, 5]
+                mask = [3, 4]
             else:
                 raise RuntimeError("Custom mask not yet implemented.")
             flag = (r[mask] != 0).all(axis=0)
@@ -298,7 +298,8 @@ class LightCurve(object):
         self.w = np.delete(self.w, rem)
         self.idf = np.delete(self.idf, rem)
 
-    def bin(self, bin_width, in_place=False, err_method="quadrature"):
+    def bin(self, bin_width, in_place=False, err_method="quadrature",
+            std_err=False):
         """Bin data points together.
         If there is a gap in the data larger than the bin width, then the next
         bin width will start where the data restart. Consequently, the bins are
@@ -317,6 +318,8 @@ class LightCurve(object):
             in a bin divided by the square root of their number as the
             error, "quadrature" to add "std" and "mean" in
             quadrature and use that.
+        std_err : boolean
+            If True, divide the error by the number of points in each bin.
         """
         t = self.t[0] - self.t[0] % bin_width
         bin_t = []
@@ -346,6 +349,8 @@ class LightCurve(object):
                     else:
                         raise RuntimeError("The err_method parameter must be "
                                            "one of quadrature, std or mean")
+                    if std_err:
+                        e_tot /= np.sqrt(self.f[i_nz].shape[0])
                     bin_df.append(e_tot)
                 else:
                     bin_f.append(0)
@@ -754,6 +759,7 @@ class LightCurveEnsemble(object):
         self.rem_id = []
         self._name = None
         self.remove_mode = remove_mode
+        self.aligned = align
         
         if align:
             # Find all possible times. Our algorithm is probably not as 
@@ -918,7 +924,8 @@ class LightCurveEnsemble(object):
                                std=sstd, mean=mmean)
             return self
 
-    def bin(self, bin_width, in_place=False, err_method="quadrature"):
+    def bin(self, bin_width, in_place=False, err_method="quadrature",
+            std_err=False):
         """Bin data points together.
         If there is a gap in the data larger than the bin width, then the next
         bin width will start where the data restart. Consequently, the bins are
@@ -937,10 +944,12 @@ class LightCurveEnsemble(object):
             in a bin divided by the square root of their number as the
             error, "quadrature" to add "std" and "mean" in
             quadrature and use that.
+        std_err : boolean
+            If True, divide the error by the number of points in each bin.
         """
         new_l = []
         for l in self.lightcurve:
-            new_l.append(l.bin(bin_width, in_place, err_method))
+            new_l.append(l.bin(bin_width, in_place, err_method, std_err))
         if in_place:
             ret = self
         else:
@@ -1226,6 +1235,28 @@ class LightCurveEnsemble(object):
     def t_max(self):
         m = np.array([l.t.max() for l in self.lightcurve])
         return m.max()
+
+    def f_stat(self, *funcs):
+        """Apply a statistic, time-wise, to the flux and dflux.
+        This requires that the Ensemble have been created with `align`=`True`.
+        For instance, to calculate the mean light curve of all the light curves
+        in the ensemble, call `f_stat(self, np.mean)`.
+
+        Parameters
+        ----------
+        funcs : A variable number of functions to run on self.f and self.df.
+
+        Returns
+        -------
+        For each function passed, returns a tuple of
+        (func(self.f), func(self.df)).
+        """
+        a = np.ma.masked_equal(np.vstack([l.f for l in self.lightcurve]), 0)
+        da = np.ma.masked_equal(np.vstack([l.df for l in self.lightcurve]), 0)
+        ret = ()
+        for f in funcs:
+            ret += (f(a, axis=0), f(da, axis=0))
+        return ret
 
 def make_deriv(l, max_dt=1e9):
     if l is None:
