@@ -226,7 +226,7 @@ class LightCurve(object):
 
         if mask is not False:
             if mask == True:
-                mask = [3, 6]
+                mask = [3, 4]
             else:
                 raise RuntimeError("Custom mask not yet implemented.")
             flag = (r[mask] != 0).all(axis=0)
@@ -279,7 +279,8 @@ class LightCurve(object):
         self.w = np.delete(self.w, rem)
         self.idf = np.delete(self.idf, rem)
 
-    def bin(self, bin_width, in_place=False, err_method="quadrature"):
+    def bin(self, bin_width, in_place=False, err_method="quadrature",
+                  t0=-1):
         """Bin data points together.
         If there is a gap in the data larger than the bin width, then the next
         bin width will start where the data restart. Consequently, the bins are
@@ -299,7 +300,9 @@ class LightCurve(object):
             error, "quadrature" to add "std" and "mean" in
             quadrature and use that.
         """
-        t = self.t[0] - self.t[0] % bin_width
+        if t0 < 0:
+            t0 = self.t[0]
+        t = t0 - t0 % bin_width
         bin_t = []
         bin_f = []
         bin_df = []
