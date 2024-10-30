@@ -111,7 +111,7 @@ class LightCurveID(object):
             self.coord = None
 
     def __str__(self):
-        return "%s:%s-%s" % (self.name, self.ar, self.freq)
+        return "%s:%s-%s" % (self.name, self.freq, self.ar)
 
 class LightCurve(object):
     """
@@ -254,7 +254,7 @@ class LightCurve(object):
             df = df[flag]
 
         if name and freq and ar:
-            id = LightCurveID(name, freq, ar, eff_freq=eff_synch_freq[freq][ar])
+            id = LightCurveID(name, ar, freq, eff_freq=eff_synch_freq[freq][ar])
         else:
             id = None
     
@@ -925,6 +925,77 @@ class LightCurveEnsemble(object):
                                rseed_hash=rseed_hash, t_range=t_range,
                                std=sstd, mean=mmean)
             return self
+
+    def collapse(self, id=None, t_unit=None, f_unit=None, duplicate_t=None):
+        """Collapse all the lightcurves into a single lightcurve.
+
+        id: LightCurveID, default=`None`
+            See the docstring for the LightCurve constructor. If set to `None`,
+            use the value from the first light curve in the ensemble.
+        t_unit : astropy.units, default=`None
+            See the docstring for the LightCurve constructor. If set to `None`,
+            use the value from the first light curve in the ensemble.
+        f_unit : astropy.units, default=`None
+            See the docstring for the LightCurve constructor. If set to `None`,
+            use the value from the first light curve in the ensemble.
+        duplicate_t: str, default=`None`
+            See the docstring for the LightCurve constructor.
+
+        Returns
+        -------
+        A LightCurve instance.
+        """
+        t = np.concatenate([l.t for l in self.lightcurve])
+        f = np.concatenate([l.f for l in self.lightcurve])
+        df = np.concatenate([l.df for l in self.lightcurve])
+        i = t.argsort()
+        t = t[i]
+        f = f[i]
+        df = df[i]
+        if id == None:
+            id = copy.deepcopy(self.lightcurve[0].id)
+        if t_unit == None:
+            t_unit = self.lightcurve[0].t_unit
+        if f_unit == None:
+            f_unit = self.lightcurve[0].f_unit
+        return LightCurve(t, f, df, id=id, t_unit=t_unit, f_unit=f_unit,
+                          duplicate_t=duplicate_t)
+
+    def consolidate(self, id_attr=["name", "freq"], in_place=False, 
+                    duplicate_t=None):
+        """Consolidate groups of lightcurves into single light curves.
+        By default this consolidates light curves with the same `id.name` and
+        `id.freq`.
+
+        id_attr : list of str
+            Attributes of the light curve `id` on which to consolidate.
+        duplicate_t: str, default=`None`
+            See the docstring for the LightCurve constructor.
+        in_place : boolean
+            If True, then replace the data in the ensemble's light curves with 
+            the binned version; otherwise, return a new ensemble.
+        """
+        # Start by building lists of light curves to be consolidated.
+        idx = []
+        consol = []
+        for lc in self.lightcurve:
+            curr = [getattr(lc.id, a) for a in id_attr]
+            try:
+                i = idx.index(curr)
+                consol[i].append(lc)
+            except ValueError:
+                idx.append(curr)
+                consol.append([lc])
+        lc = []
+        for c in consol:
+            e = LightCurveEnsemble(c, align=False)
+            lc.append(e.collapse())
+            lc[-1].id.ar = "all"
+        if in_place:
+            self.lightcurve = lc
+            return self
+        else:
+            return self.__class__(lc, align=False)
 
     def bin(self, bin_width, in_place=False, err_method="quadrature",
             std_err=False):
