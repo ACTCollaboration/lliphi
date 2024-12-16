@@ -215,15 +215,16 @@ class LightCurve(object):
         LightCurve instance
         """
         # Parse file name.
-        fname = path.split("/")[-1]
-        i = fname.rfind(".")
-        ffname = fname[:i]
-        if name is None:
-            name = ffname.split("_")[-3]
-        if freq is None:
-            freq = ffname.split("_")[-2]
-        if ar is None:
-            ar = ffname.split("_")[-1]
+        if parse_name:
+            fname = path.split("/")[-1]
+            i = fname.rfind(".")
+            ffname = fname[:i]
+            if name is None:
+                name = ffname.split("_")[-3]
+            if freq is None:
+                freq = ffname.split("_")[-2]
+            if ar is None:
+                ar = ffname.split("_")[-1]
 
         # Read in data.
         r = np.loadtxt(path, unpack=True)
@@ -232,7 +233,7 @@ class LightCurve(object):
             if to_mjd:
                 t = np.array([astropy.time.Time(r[0], format="unix").mjd])
             else:
-                t = np.array(r[0])
+                t = np.array([r[0]])
             f = np.array([r[1]])
             df = np.array([r[2]])
         else:
@@ -754,7 +755,8 @@ class LightCurveEnsemble(object):
         here.
     """
     def __init__(self, lightcurve, align=True, min_t_n=1,
-                 min_length=1, time_range=(0,np.inf), remove_mode="delete"):
+                 min_length=1, time_range=(0,np.inf), remove_mode="delete",
+                 mean_range=(0,np.inf)):
         self.lightcurve = [copy.deepcopy(lc) for lc in lightcurve]
         self.t = None
         self.t_n = None
@@ -785,7 +787,6 @@ class LightCurveEnsemble(object):
             i = np.array(self.t).argsort()
             self.t = np.array(self.t)[i]
             self.t_n = np.array(self.t_n)[i]
-#            print([(tt, nn) for tt, nn in zip(self.t, self.t_n)])
             i = self.t_n >= min_t_n
             self.t = self.t[i]
             self.t_n = self.t_n[i]
@@ -805,6 +806,22 @@ class LightCurveEnsemble(object):
                 if lc.t.shape[0] < min_length:
                     rem.append(i)
                     self.rem_id.append(lc.id)
+        if remove_mode == "delete":
+            for r in sorted(rem, reverse=True):
+                del self.lightcurve[r]
+        else:
+            for r in rem:
+                self.lightcurve[r] = None
+
+        # Remove light curves if the mean is out of range.
+        rem = []
+        for i, lc in enumerate(self.lightcurve):
+            if lc is None:
+                continue
+            m = lc.f_nonzero().mean()
+            if m < mean_range[0] or m > mean_range[1]:
+                rem.append(i)
+                self.rem_id.append(lc.id)
         if remove_mode == "delete":
             for r in sorted(rem, reverse=True):
                 del self.lightcurve[r]
