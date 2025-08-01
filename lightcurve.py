@@ -11,6 +11,7 @@ from numpy.polynomial.polynomial import Polynomial
 from scipy.linalg import lstsq
 from scipy.special import erfinv
 from scipy.stats import chi2
+from scipy.signal import lombscargle
 
 season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s14" : np.array([1393632000, 1422748800]),
@@ -103,6 +104,8 @@ class LightCurveID(object):
         if dec is None:
             try:
                 dec = float(name[-4:-2]) + float(name[-2:]) / 60.0
+                if name[-5:-4] == "-":
+                    dec *= -1
             except ValueError:
                 pass
         if ra and dec:
@@ -537,6 +540,17 @@ class LightCurve(object):
         i = np.nonzero(self.df)
         return self.df[i]
 
+    def lombscargle(self, remove_mean=True):
+        nz = np.nonzero(self.f)
+        nzt = self.t[nz]
+        freq = np.linspace(1.0, (nzt[-1] - nzt[0]) / np.pi, nzt.shape[0] * 5)
+        nzf = self.f[nz]
+        if remove_mean:
+            nzf -= nzf.mean()
+        nzdf = self.df[nz]
+        return lombscargle(nzt, nzf, freq, normalize=True) # weights=1/nzdf**2)
+
+
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
                  min_n_t=5, n_realisation=1, in_place=False, return_fft=False,
                  return_raw=False, rseed_hash=None, t_range=None,
@@ -756,7 +770,7 @@ class LightCurveEnsemble(object):
     """
     def __init__(self, lightcurve, align=True, min_t_n=1,
                  min_length=1, time_range=(0,np.inf), remove_mode="delete",
-                 mean_range=(0,np.inf)):
+                 mean_range=(-np.inf, np.inf)):
         self.lightcurve = [copy.deepcopy(lc) for lc in lightcurve]
         self.t = None
         self.t_n = None
@@ -1245,7 +1259,8 @@ class LightCurveEnsemble(object):
 
     def find_name(self, name):
         if not self._name:
-            self._name = [lc.name for lc in self.lightcurve if lc is not None]
+            self._name = [str(lc.id) for lc in self.lightcurve \
+                          if lc is not None]
         return self.lightcurve[self._name.index(name)]
 
     def correlation(self, use_snr=False, fill_none=False, min_periods=1,
