@@ -20,8 +20,8 @@ season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s17" : np.array([1488326400, 1519862400]),
                    "s18" : np.array([1519862400, 1548979200]),
                    "s19" : np.array([1548979200, 1580515200]),
-                   "s20" : np.array([1580515200, 1611446400]),
-                   "s21" : np.array([1611446400, 1646092800])}
+                   "s20" : np.array([1580515200, 1656720000])}
+#                   "s21" : np.array([1611446400, 1646092800])}
 # The following is in MJD, derived from the C-times above.
 season_def = {"s13" : np.array([56352, 56717]),
               "s14" : np.array([56717, 57054]),
@@ -30,8 +30,9 @@ season_def = {"s13" : np.array([56352, 56717]),
               "s17" : np.array([57813, 58178]),
               "s18" : np.array([58178, 58515]),
               "s19" : np.array([58515, 58880]),
-              "s20" : np.array([58880, 59238]),
-              "s21" : np.array([59238, 59639])}
+              "s20" : np.array([58880, 59762])}
+
+#              "s21" : np.array([59238, 59639])}
 
 freq_arr_all = [("f150", "ar1"),
                 ("f150", "ar2"),
@@ -140,6 +141,9 @@ class LightCurve(object):
         select "mean" to take the mean of the two or more values, "first" to
         only use the first, "last" to use the last; to leave duplicates,
         set to `None`.
+    time_range : (float, float)
+        The minimum and maximum times (inclusive) to keep in the light curves;
+        points outside this bound will be removed.
 
     Attributes
     ----------
@@ -149,10 +153,11 @@ class LightCurve(object):
         The inverse of df; zero if df == 0.
     """
     def __init__(self, t, f, df, id=None, t_unit=cds.MJD, f_unit=u.mJy,
-                 duplicate_t="mean"):
-        self.t = copy.deepcopy(t)
-        self.f = copy.deepcopy(f)
-        self.df = copy.deepcopy(df)
+                 duplicate_t="mean", time_range=(0, np.inf)):
+        i = (t >= time_range[0]) & (t <= time_range[1])
+        self.t = t[i]
+        self.f = f[i]
+        self.df = df[i]
         self.id = id
         self.t_unit=t_unit
         self.f_unit=f_unit
@@ -191,7 +196,7 @@ class LightCurve(object):
 
     @classmethod
     def from_file(cls, path, mask=True, name=None, freq=None, ar=None,
-                  parse_name=True, to_mjd=True):
+                  parse_name=True, to_mjd=True, time_range=(0, np.inf)):
         """ Load a light curve from a file.
 
         Parameters
@@ -212,6 +217,9 @@ class LightCurve(object):
             If not supplied, will be parsed from `path` if `parse_name` is True.
         ar : str, optional
             If not supplied, will be parsed from `path` if `parse_name` is True.
+        time_range : (float, float)
+            The minimum and maximum times (inclusive) to keep in the light
+            curves; points outside this bound will be removed.
 
         Returns
         -------
@@ -264,6 +272,20 @@ class LightCurve(object):
     
         return cls(t, f, df, id=id)
 
+    def restrict_time(self, time_range, duplicate_t="mean", in_place=False):
+        if in_place:
+            i = (t >= time_range[0]) & (t <= time_range[1])
+            self.t = self.t[i]
+            self.f = self.f[i]
+            self.df = self.df[i]
+            self.w = self.w[i]
+            self.idf = self.idf[i]
+        else:
+            return self.__class__(self.t, self.f, self.df, id=self.id,
+                                  t_unit=self.t_unit, f_unit=self.f_unit,
+                                  duplicate_t=duplicate_t,
+                                  time_range=time_range)
+         
     def force_times(self, t_force):
         """Force the light curve to have the specified set of timestamps.
 
@@ -1376,7 +1398,7 @@ def make_deriv(l, max_dt=1e9):
                       f_unit=l.f_unit)
 
 def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
-             mask=True, parse_name=True):
+             mask=True, parse_name=True, time_range=(0, np.inf)):
     """Read all light curves in a directory.
 
     Parameters
@@ -1396,6 +1418,9 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
         The same as the argument for `LightCurve.from_file()`.
     parse_name : bool, default=True
         The same as the argument for `LightCurve.from_file()`.
+    time_range : (float, float)
+        The minimum and maximum times (inclusive) to keep in the light curves;
+        points outside this bound will be removed.
 
     Returns
     -------
@@ -1405,7 +1430,8 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
     pattern = pattern.replace("{freq}", freq if freq is not None else "*")
     pattern = pattern.replace("{ar}", ar if ar is not None else "*")
     for p in glob.glob("%s/%s" % (path, pattern)):
-        l = LightCurve.from_file(p, mask=mask, parse_name=parse_name)
+        l = LightCurve.from_file(p, mask=mask, parse_name=parse_name,
+                                 time_range=time_range)
         if l.id.name not in omit:
             ret.append(l)
     return ret
