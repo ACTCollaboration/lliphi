@@ -672,10 +672,6 @@ class LightCurve(object):
         i_0 = i_c - int(cutoff_width / 2)
         i = [j for j in range(max(i_0, 0), 
                               min(i_0 + cutoff_width, fft_f.shape[0]))]
-#        if (len(i) == 0 or i[-1] < 1) and timescale > 2:
-#            i = [1, 2]
-#            print("Timescale of %d too big for %s. Adjusting." %\
-#                  (timescale, self.id))
         if len(i) > 0:
             i_m = np.max(i)
         else:
@@ -709,25 +705,64 @@ class LightCurve(object):
 
             # Make sure it is positive!
             syn_raw -= min(0, np.min(syn_raw))
+        
+        if t_range:
+            t = np.arange(t_range[0], t_range[1], 1.0)
+        else:
+            t = np.arange(self.t[0], self.t[-1], 1.0)
 
+        ret = self.simulate_with_input(t, syn_raw, n_realisation, in_place,
+                                       return_raw)
+        if return_fft and return_raw:
+            raise RuntimeError("You cannot return both FFT and raw.")
+        if return_fft:
+            return ret, fft, fft_f
+        else:
+            return ret
+
+
+    def simulate_with_input(self, t_input, lightcurve_input, n_realisation=1,
+                            in_place=False, return_raw=False):
+        """Given an input light curve, create a version with the same noise
+        properties and gaps as the real light curve.
+
+        Parameters
+        ----------
+        t : np.array
+            The input timestamps.
+        input_lightcurve : np.array
+            The input light curves.
+        n_realisation : int
+            If > 1, then return a list of lightcurves that have the same
+            shape but different random errors.
+        in_place : bool
+            If True, replace the current light curve with the simulation. This
+            cannot be True if `n_realisation` > 1.
+        return_raw : bool
+            If True, then return the input.
+
+        Returns
+        -------
+        A LightCurve instance, or a list of LightCurve instances if
+        `n_realization` > 1, or `self` if `in_place` is True, or None if
+        `min_n_t` is not satisfied. Ff `return_raw` is True, then return a tuple
+        of timestamps and full, synthetic lightcurve.
+        """
         # Create a simulated replacement by drawing around the synthetic light
         # curve with the original light curves uncertainties.
         np.random.seed()
         assert(n_realisation > 0)
-        if t_range:
-            i = (self.t - t_range[0]).astype(int)
-        else:
-            i = (self.t - self.t[0]).astype(int)
+        i = (self.t - t_input[0]).astype(int)
         if in_place == False:
             result = []
             for r in range(n_realisation):
-                syn = syn_raw[i] + np.random.normal(0, self.df)
+                syn = lightcurve_input[i] + np.random.normal(0, self.df)
                 result.append(self.__class__(self.t, syn, self.df, self.id,
                                              self.t_unit, self.f_unit))
             ret = result if n_realisation > 1 else result[0]
         else:
             assert(n_realisation == 1)
-            self.f = syn_raw[i] + np.random.normal(0, self.df)
+            self.f = lightcurve_input[i] + np.random.normal(0, self.df)
 
             # When the timestamps have been forced/aligned in an ensemble,
             # there will be points with no data; make sure these still have no
@@ -735,15 +770,8 @@ class LightCurve(object):
             j = np.nonzero(self.df == 0)
             self.f[j] = 0
             ret = self
-        if return_fft and return_raw:
-            raise RuntimeError("You cannot return both FFT and raw.")
-        if return_fft:
-            return ret, fft, fft_f
-        elif return_raw:
-            if t_range:
-                return ret, np.arange(t_range[0], t_range[1], 1.0), syn_raw
-            else:
-                return ret, np.arange(self.t[0], self.t[-1], 1.0), syn_raw
+        if return_raw:
+            return ret, t_input, lightcurve_input
         else:
             return ret
 
@@ -1442,7 +1470,7 @@ def season_subdef(sname):
         ret[s] = season_def[s]
     return ret
 
-def parse_freq_arr(string):
+def parse_freq_arr(string, sort_index=-1, sort_reverse=False):
     """Parse a string like "f090-ar6,f150-ar6" into a list of tuples.
 
     Parameters
@@ -1450,18 +1478,23 @@ def parse_freq_arr(string):
     string : str
         A string of the form "fNNN-arN,…,fMMM-arM", or, "all" for all possible
         combos.
+    sort_index : int
+        If 0 or 1, sort by increasing frequency (`sort_index=0`) or by
+        increasing array number (`sort_index=1).
 
     Returns
     -------
         A list of the form [("fNNN", "arN"), …, ("fMMM", "arM")]
     """
     if string == "all":
-        return freq_arr_all
+        ret = freq_arr_all
     else:
         ret = []
         for fa in string.split(","):
             ret.append((fa.split("-")[0], fa.split("-")[1]))
-        return ret
+    if sort_index == 0 or sort_index == 1:
+        ret = sorted(ret, key=lambda x: x[sort_index], reverse=sort_reverse)
+    return ret
 
 def histogram_helper(arr, bin_size, path, header=""):
     b0 = np.floor(np.min(arr) / bin_size) * bin_size
