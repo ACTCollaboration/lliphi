@@ -13,6 +13,10 @@ from scipy.special import erfinv
 from scipy.stats import chi2
 from scipy.signal import lombscargle
 
+import concurrent.futures 
+from functools import partial
+from itertools import repeat
+
 season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s14" : np.array([1393632000, 1422748800]),
                    "s15" : np.array([1422748800, 1456790400]),
@@ -116,6 +120,7 @@ class LightCurveID(object):
 
     def __str__(self):
         return "%s:%s-%s" % (self.name, self.freq, self.ar)
+
 
 class LightCurve(object):
     """
@@ -776,7 +781,6 @@ class LightCurve(object):
             return ret
 
 
-
 class LightCurveEnsemble(object):
     """Stores and analyses groups of light curves.
 
@@ -803,6 +807,8 @@ class LightCurveEnsemble(object):
         If "delete", then any light curves that are rejected from the ensemble
         are deleted. If "None", then a rejected light curve results in the
         resulting entry in the `lightcurve` attribute being set to `None`.
+    executor : concurrent.futures.Executor or None
+        If not None, then use this executor to parallelise the simulations. 
 
     Attributes
     ----------
@@ -820,12 +826,13 @@ class LightCurveEnsemble(object):
     """
     def __init__(self, lightcurve, align=True, min_t_n=1,
                  min_length=1, time_range=(0,np.inf), remove_mode="delete",
-                 mean_range=(-np.inf, np.inf)):
+                 mean_range=(-np.inf, np.inf), executor=None):
         self.lightcurve = [copy.deepcopy(lc) for lc in lightcurve]
         self.t = None
         self.t_n = None
         self.rem_id = []
         self._name = None
+        self.executor = executor
         self.remove_mode = remove_mode
         self.aligned = align
         
@@ -897,13 +904,13 @@ class LightCurveEnsemble(object):
     def from_path(cls, path, align=True, min_t_n=1, min_length=1,
                   time_range=(0,np.inf), freq=None, ar=None,
                   pattern="*_{freq}_{ar}.dat", omit=[], mask=True,
-                  parse_name=True):
+                  parse_name=True, executor=None):
         """Create a light curve ensemble from a directory.
         The parameters are the same as for the regular class initaliser and the
         `read_all()` method.
         """
         lc = read_all(path, freq, ar, pattern, omit, mask, parse_name)
-        return cls(lc, align, min_t_n, min_length, time_range)
+        return cls(lc, align, min_t_n, min_length, time_range, executor=executor)
 
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
                  min_n_t=5, n_realisation=1, in_place=False, rseed_hash=None,
@@ -958,6 +965,7 @@ class LightCurveEnsemble(object):
         A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
         instances if `n_realization` > 1, or `self` if `in_place` is True.
         """
+        # Errors
         if isinstance(std, list):
             if len(std) != len(self.lightcurve):
                 raise ValueError("The number of std's must equal the "
@@ -974,7 +982,7 @@ class LightCurveEnsemble(object):
             if len(f_idx) != len(self.lightcurve):
                 raise ValueError("The number of f_idx's must equal the "
                                  "number of light curves.")
-
+        
         if not isinstance(timescale, list):
             timescale = [timescale] * len(self.lightcurve)
         if not isinstance(f_idx, list):
@@ -983,28 +991,55 @@ class LightCurveEnsemble(object):
             mean = [mean] * len(self.lightcurve)
         if not isinstance(std, list):
             std = [std] * len(self.lightcurve)
+            
         if in_place == False:
             sim_l = []
-            for l, ts, ff, sstd, mmean in \
-                zip(self.lightcurve, timescale, f_idx, std, mean):
-                sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                        n_realisation, rseed_hash=rseed_hash,
-                                        t_range=t_range, std=sstd, mean=mmean))
+
+            if self.executor is not None:
+                with self.executor as executor:
+                    args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, repeat(min_n_t), 
+                            repeat(n_realisation), repeat(in_place), repeat(False), repeat(False), 
+                            repeat(rseed_hash), repeat(t_range), std, mean]
+                    sim_l = list(executor.map(LightCurve.simulate, *args, chunksize=int(len(self.lightcurve) / (2 * executor._max_workers))))
+                    # Using chunksize = N / (K * C) to optimize run time, N total iterations, K cores available, C constant factor (here set to 2)
+            else:
+                for l, ts, ff, sstd, mmean in \
+                    zip(self.lightcurve, timescale, f_idx, std, mean):
+                    sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                            n_realisation, rseed_hash=rseed_hash,
+                                            t_range=t_range, std=sstd, mean=mmean))
+                    
             if n_realisation > 1:
                 sim = [list(l) for l in zip(*sim_l)]
                 ret = []
-                for s in sim:
-                    ret.append(self.__class__(s))
+                if self.executor is not None:
+                    with self.executor as executor:
+                        ret = executor.map(self.__class__, sim)
+                else:
+                    for s in sim:
+                        ret.append(self.__class__(s))
             else:
                 ret = self.__class__(sim_l, align=False)
+                ret.aligned = self.aligned
             return ret
         else:
-            for l, ts, ff, sstd, mmean in \
-                zip(self.lightcurve, timescale, f_idx, std, mean):
-                if l is not None:
-                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
-                               rseed_hash=rseed_hash, t_range=t_range,
-                               std=sstd, mean=mmean)
+            if self.executor is not None:
+                with self.executor as executor:
+                    futures = [executor.submit(l.simulate, timescale[i], cutoff_width, f_idx[i], min_n_t, 1, True, 
+                                               rseed_hash=rseed_hash, t_range=t_range, std=std[i], mean=mean[i]) 
+                                               for i, l in enumerate(self.lightcurve)]
+                    for future in concurrent.futures.as_completed(futures):
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            print(f"Error occurred while simulating light curve: {exc}")
+            else:
+                for l, ts, ff, sstd, mmean in \
+                    zip(self.lightcurve, timescale, f_idx, std, mean):
+                    if l is not None:
+                        l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
+                                   rseed_hash=rseed_hash, t_range=t_range,
+                                   std=sstd, mean=mmean)
             return self
 
     def collapse(self, id=None, t_unit=None, f_unit=None, duplicate_t=None):
