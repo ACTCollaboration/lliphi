@@ -197,7 +197,6 @@ class LightCurve(object):
         self.idf = np.divide(1.0, self.df, out=np.zeros_like(self.df),
                              where=self.df != 0)
     
-                  
 
     @classmethod
     def from_file(cls, path, mask=True, name=None, freq=None, ar=None,
@@ -279,7 +278,7 @@ class LightCurve(object):
 
     def restrict_time(self, time_range, duplicate_t="mean", in_place=False):
         if in_place:
-            i = (t >= time_range[0]) & (t <= time_range[1])
+            i = (self.t >= time_range[0]) & (self.t <= time_range[1])
             self.t = self.t[i]
             self.f = self.f[i]
             self.df = self.df[i]
@@ -645,7 +644,7 @@ class LightCurve(object):
 
         if self.t.shape[0] < min_n_t:
             empty = LightCurve(np.array([]), np.array([]), np.array([]), 
-                              id=self.id, t_unit=self.t_unit, f_unit=self.f_unit)
+                               id=self.id, t_unit=self.t_unit, f_unit=self.f_unit)
             if in_place:
                 self = empty
             return empty
@@ -913,8 +912,10 @@ class LightCurveEnsemble(object):
         The parameters are the same as for the regular class initaliser and the
         `read_all()` method.
         """
-        lc = read_all(path, freq, ar, pattern, omit, mask, parse_name, executor=executor)
-        return cls(lc, align, min_t_n, min_length, time_range, executor=executor)
+        lc = read_all(path, freq, ar, pattern, omit, mask, parse_name, 
+                      executor=executor)
+        return cls(lc, align, min_t_n, min_length, time_range, 
+                   executor=executor)
 
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
                  min_n_t=5, n_realisation=1, in_place=False, rseed_hash=None,
@@ -1005,8 +1006,9 @@ class LightCurveEnsemble(object):
                         repeat(min_n_t), repeat(n_realisation), repeat(in_place), 
                         repeat(False), repeat(False), repeat(rseed_hash), 
                         repeat(t_range), std, mean]
+                chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
                 sim_l = list(executor.map(LightCurve.simulate, *args, 
-                                          chunksize=int(len(self.lightcurve) / (2 * executor._max_workers))))
+                                          chunksize=chunk_s))
                 # Using chunksize = N / (K * C) to optimize run time
                 # N total iterations, K cores available, C constant factor (here set to 2)
             else:
@@ -1149,10 +1151,10 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
+            chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
             new_l = executor.map(LightCurve.bin, self.lightcurve, 
                                  bin_width, in_place, err_method, std_err, 
-                                 chunksize=int(len(self.lightcurve) / 
-                                               (2 * executor._max_workers)))
+                                 chunksize=chunk_s)
         else:
             new_l = []
             for l in self.lightcurve:
@@ -1206,10 +1208,10 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
+            chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
             lc = list(executor.map(LightCurve.spline_filter, self.lightcurve, 
                                    repeat(knot_space), repeat(in_place), 
-                                   chunksize=int(len(self.lightcurve) / 
-                                                 (2 * executor._max_workers))))
+                                   chunksize=chunk_s))
         else:
             lc = [l.spline_filter(knot_space, in_place) if l is not None else \
                   None for l in self.lightcurve]
@@ -1525,10 +1527,12 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
     
     if executor is not None:
         files = glob.glob("%s/%s" % (path, pattern))
+        chunk_s = int(len(files) / (2 * executor._max_workers))
         ret = list(executor.map(LightCurve.from_file, files, repeat(mask), 
-                                repeat(None), repeat(freq), repeat(ar), repeat(parse_name), 
-                                repeat(True), repeat(time_range), 
-                                chunksize=int(len(files) / (2 * executor._max_workers))))
+                                repeat(None), repeat(freq), repeat(ar), 
+                                repeat(parse_name), repeat(True), 
+                                repeat(time_range), 
+                                chunksize=chunk_s))
         ret = [l for l in ret if l.id.name not in omit]
             
     else:
