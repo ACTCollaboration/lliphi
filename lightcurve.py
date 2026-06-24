@@ -785,7 +785,7 @@ class LightCurve(object):
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                 n_realisation=1, in_place=False, return_fft=False,
                 return_raw=False, rseed_hash=None, t_range=None, std=None, 
-                mean=None, max_iter=1000, epsilon=1e-5, interpolate=False, 
+                mean=None, max_iter=1000, epsilon=1e-5, interpolate=True, 
                 lomb_scargle=False):
         """Create a synthetic light curve based on this light curve using the 
         Emmanoulopoulos et al. (2013) algorithm [EMP13].
@@ -900,7 +900,7 @@ class LightCurve(object):
                                     cutoff_width=cutoff_width, f_idx=f_idx, 
                                     min_n_t=min_n_t, n_realisation=1, 
                                     in_place=False, return_fft=False, 
-                                    return_raw=True, rseed_hash=rseed_hash, 
+                                    return_raw=True, rseed_hash=None, 
                                     t_range=t_range, std=std, mean=mean)
         x_norm = tk_95.f
         # Generate N psedo-random numbers to form a white noise data set
@@ -911,17 +911,17 @@ class LightCurve(object):
         while not converged and max_iter > 0:
             max_iter -= 1
 
-            if lomb_scargle:
-                freq, Amp_norm = self.lombscargle()
-                phi_sim_k = np.angle(np.fft.fft(x_sim_k))
-            else:
-                Amp_norm = np.abs(np.fft.fft(x_norm))
-                phi_sim_k = np.angle(np.fft.fft(x_sim_k))
+            #if lomb_scargle:
+            #    Amp_norm = np.abs(x_norm.lombscargle())
+            #    phi_sim_k = np.angle(np.fft.fft(x_sim_k))
+            #else:
+            Amp_norm = np.abs(np.fft.fft(x_norm))
+            phi_sim_k = np.angle(np.fft.fft(x_sim_k))
 
             freq_adj = Amp_norm * np.cos(phi_sim_k) + 1j * Amp_norm * np.sin(phi_sim_k)
             x_sim_adj = np.fft.ifft(freq_adj).real
-            if lomb_scargle:
-                x_sim_adj = np.interp(sim_source.t, np.arange(n_day), x_sim_adj)
+            #if lomb_scargle:
+            #    x_sim_adj = np.interp(sim_source.t, np.arange(n_day), x_sim_adj)
 
             adj_ind = np.argsort(x_sim_adj)
             sim_ind = np.argsort(x_sim_k)
@@ -937,11 +937,11 @@ class LightCurve(object):
             return self
         
         if interpolate:
-            inter_mask = ~np.isin(sim_source.t, self.t)
+            inter_mask = ~np.isin(sim_source.t, self.t - self.t[0])
             sim_source.t = sim_source.t[inter_mask]
             x_sim_k = x_sim_k[inter_mask]
 
-            sim_source.t = x_sim_k[inter_mask]
+            sim_source.t = self.t
             sim_source.f = x_sim_k[inter_mask]
         else:
             sim_source.f = x_sim_k
