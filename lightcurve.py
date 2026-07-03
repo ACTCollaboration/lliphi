@@ -889,20 +889,29 @@ class LightCurve(object):
         if rseed_hash:
             np.random.seed((hash(self.id.name) + rseed_hash) % (2**32 - 1))
 
-        sim_source = self.deepcopy()
+        sim_source = copy.deepcopy(self)
 
         if interpolate:
-            interp_lc = np.interp(np.arange(n_day), self.t - self.t[0], self.f)
-            sim_source.t = np.arange(n_day)
-            sim_source.f = interp_lc 
+            for i in range(len(self.t)):
+                if self.t[i] - self.t[i-1] < timescale:
+                    interp_t = np.arange(self.t[0], self.t[-1], step=timescale)
+                    sim_source.t = np.insert(sim_source.t, i, interp_t)
+                    sim_source.f = np.insert(sim_source.f, i, np.interp(interp_t, self.t, self.f))
+                    sim_source.df = np.insert(sim_source.df, i, np.interp(interp_t, self.t, self.df))
+                    i += len(interp_t)
+            # interp_t = np.arange(self.t[0], self.t[-1]+timescale, step=timescale)
+            # sim_source.t = interp_t
+            # sim_source.f = np.interp(interp_t, self.t, self.f)
+            # sim_source.df = np.interp(interp_t, self.t, self.df)
         
         tk_95 = sim_source.simulate(timescale=timescale, 
                                     cutoff_width=cutoff_width, f_idx=f_idx, 
                                     min_n_t=min_n_t, n_realisation=1, 
                                     in_place=False, return_fft=False, 
-                                    return_raw=True, rseed_hash=None, 
+                                    return_raw=False, rseed_hash=None, 
                                     t_range=t_range, std=std, mean=mean)
         x_norm = tk_95.f
+        Amp_norm = np.abs(np.fft.fft(x_norm))
         # Generate N psedo-random numbers to form a white noise data set
         x_sim_k = np.random.uniform(sim_source.f-1, sim_source.f+1)
 
@@ -915,7 +924,6 @@ class LightCurve(object):
             #    Amp_norm = np.abs(x_norm.lombscargle())
             #    phi_sim_k = np.angle(np.fft.fft(x_sim_k))
             #else:
-            Amp_norm = np.abs(np.fft.fft(x_norm))
             phi_sim_k = np.angle(np.fft.fft(x_sim_k))
 
             freq_adj = Amp_norm * np.cos(phi_sim_k) + 1j * Amp_norm * np.sin(phi_sim_k)
@@ -937,12 +945,10 @@ class LightCurve(object):
             return self
         
         if interpolate:
-            inter_mask = ~np.isin(sim_source.t, self.t - self.t[0])
+            inter_mask = np.isin(sim_source.t, self.t)
             sim_source.t = sim_source.t[inter_mask]
             x_sim_k = x_sim_k[inter_mask]
-
-            sim_source.t = self.t
-            sim_source.f = x_sim_k[inter_mask]
+            sim_source.f = x_sim_k
         else:
             sim_source.f = x_sim_k
 
