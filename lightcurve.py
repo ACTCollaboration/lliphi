@@ -715,9 +715,9 @@ class LightCurve(object):
             syn_raw -= min(0, np.min(syn_raw))
         
         if t_range:
-            t = np.arange(t_range[0], t_range[1], 1.0)
+            t = np.arange(t_range[0], t_range[1] + 1.0, 1.0)
         else:
-            t = np.arange(self.t[0], self.t[-1], 1.0)
+            t = np.arange(self.t[0], self.t[-1] + 1.0, 1.0)
 
         ret = self.simulate_with_input(t, syn_raw, n_realisation, in_place,
                                        return_raw)
@@ -759,6 +759,20 @@ class LightCurve(object):
         # curve with the original light curves uncertainties.
         np.random.seed()
         assert(n_realisation > 0)
+
+        if self.t.shape[0] == 0 or t_input.size == 0 or lightcurve_input.size == 0:
+            empty = self.__class__(np.array([]), np.array([]), np.array([]),
+                                   id=self.id, t_unit=self.t_unit,
+                                   f_unit=self.f_unit)
+            if in_place:
+                self.t = empty.t
+                self.f = empty.f
+                self.df = empty.df
+                self.w = empty.w
+                self.idf = empty.idf
+                return self
+            return empty
+
         i = (self.t - t_input[0]).astype(int)
         if in_place == False:
             result = []
@@ -1180,7 +1194,7 @@ class LightCurveEnsemble(object):
                         repeat(min_n_t), repeat(n_realisation), repeat(in_place), 
                         repeat(False), repeat(False), repeat(rseed_hash), 
                         repeat(t_range), std, mean]
-                chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
+                chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
                 sim_l = list(executor.map(LightCurve.simulate, *args, 
                                           chunksize=chunk_s))
                 # Using chunksize = N / (K * C) to optimize run time
@@ -1197,7 +1211,7 @@ class LightCurveEnsemble(object):
                 ret = []
                 if self.executor is not None:
                     executor = self.executor
-                    chunk_s = int(len(sim) / (2 * executor._max_workers))
+                    chunk_s = max(1, int(len(sim) / (2 * executor._max_workers)))
                     ret = executor.map(self.__class__, sim, chunksize=chunk_s)
                 else:
                     for s in sim:
@@ -1325,10 +1339,16 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
-            new_l = executor.map(LightCurve.bin, self.lightcurve, 
-                                 bin_width, in_place, err_method, std_err, 
-                                 chunksize=chunk_s)
+            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+            new_l = executor.map(
+                LightCurve.bin,
+                self.lightcurve,
+                repeat(bin_width),
+                repeat(in_place),
+                repeat(err_method),
+                repeat(std_err),
+                chunksize=chunk_s,
+            )
         else:
             new_l = []
             for l in self.lightcurve:
@@ -1382,7 +1402,7 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = int(len(self.lightcurve) / (2 * executor._max_workers))
+            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
             lc = list(executor.map(LightCurve.spline_filter, self.lightcurve, 
                                    repeat(knot_space), repeat(in_place), 
                                    chunksize=chunk_s))
@@ -1701,7 +1721,7 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
     
     if executor is not None:
         files = glob.glob("%s/%s" % (path, pattern))
-        chunk_s = int(len(files) / (2 * executor._max_workers))
+        chunk_s = max(1, int(len(files) / (2 * executor._max_workers)))
         ret = list(executor.map(LightCurve.from_file, files, repeat(mask), 
                                 repeat(None), repeat(freq), repeat(ar), 
                                 repeat(parse_name), repeat(True), 

@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lightcurve as lc
 
 
@@ -28,11 +28,11 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
         self.assertGreater(elapsed, 0.0)
         return result, elapsed
 
+    # Non-parallel tests
     def test_from_path_and_simulate_without_parallelization(self):
         """Test loading lightcurves from a directory and simulating them without 
         parallelization.
         """
-
         start_time = time.perf_counter()
         ensemble = lc.LightCurveEnsemble.from_path(self.data_dir, align=False)
         simulated = ensemble.simulate(rseed_hash=42)
@@ -105,6 +105,7 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
                                          ensemble.lightcurve[i].f))
         print(f"Non-parallel spline_filter elapsed: {elapsed:.3f}s")
 
+    # ProcessPoolExecutor and ThreadPoolExecutor tests
     def test_from_path_with_process_pool_executor_records_time(self):
         def load_with_executor(executor):
             return lc.LightCurveEnsemble.from_path(
