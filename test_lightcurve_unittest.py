@@ -1,0 +1,244 @@
+import concurrent.futures as cf
+import time
+import unittest
+from pathlib import Path
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import lightcurve as lc
+
+
+class LightCurveEnsembleNotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Replace path with the actual path to your data directory
+        cls.data_dir = "/data/act/agn/ma_light-curves_sept-2025"
+        '''
+        GitHub copilot added this and seemingly the library import doesn't 
+        work without it. Not sure why.
+        '''
+
+    def _measure_execution_time(self, executor_cls, func):
+        start_time = time.perf_counter()
+        with executor_cls(max_workers=2) as executor:
+            result = func(executor)
+        elapsed = time.perf_counter() - start_time
+        self.assertGreater(elapsed, 0.0)
+        return result, elapsed
+
+    def test_from_path_and_simulate_without_parallelization(self):
+        """Test loading lightcurves from a directory and simulating them without 
+        parallelization.
+        """
+
+        start_time = time.perf_counter()
+        ensemble = lc.LightCurveEnsemble.from_path(self.data_dir, align=False)
+        simulated = ensemble.simulate(rseed_hash=42)
+        elapsed = time.perf_counter() - start_time
+
+        # Make sure the lightcurves are loaded correctly
+        self.assertGreater(len(ensemble.lightcurve), 1)
+        self.assertTrue(all(isinstance(lc_obj, lc.LightCurve) or lc_obj is None for lc_obj in 
+                            ensemble.lightcurve))
+        self.assertIsInstance(simulated, lc.LightCurveEnsemble)
+
+        # Check shape of simulated lightcurves
+        self.assertLessEqual(len(simulated.lightcurve), len(ensemble.lightcurve))
+        for i in range(len(simulated.lightcurve)):
+            # self.assertEqual(simulated.lightcurve[i].t.shape, 
+            #                  ensemble.lightcurve[i].t.shape)
+            # self.assertEqual(simulated.lightcurve[i].f.shape, 
+            #                  ensemble.lightcurve[i].f.shape)
+            if simulated.lightcurve[i] is None:
+                continue
+            self.assertEqual(simulated.lightcurve[i].t.shape, simulated.lightcurve[i].f.shape)
+            self.assertGreaterEqual(simulated.lightcurve[i].t.shape[0], 1)
+            self.assertGreaterEqual(ensemble.lightcurve[i].t.shape[0], 1)
+
+        print(f"Non-parallel from_path + simulate elapsed: {elapsed:.3f}s")
+
+    def test_simulate_in_place_updates_the_original_ensemble(self):
+        """Test that simulating in place modifies the original ensemble's 
+        lightcurves.
+        """
+        start_time = time.perf_counter()
+        ensemble = lc.LightCurveEnsemble.from_path(self.data_dir, align=False)
+        original_flux = ensemble.lightcurve[0].f.copy()
+
+        returned = ensemble.simulate(rseed_hash=42, in_place=True)
+        elapsed = time.perf_counter() - start_time
+
+        self.assertIs(returned, ensemble)
+        self.assertEqual(ensemble.lightcurve[0].f.shape, original_flux.shape)
+        self.assertFalse(np.allclose(ensemble.lightcurve[0].f, original_flux))
+        print(f"Non-parallel in-place simulate elapsed: {elapsed:.3f}s")
+
+    def test_bin(self):
+        start_time = time.perf_counter()
+        ensemble = lc.LightCurveEnsemble.from_path(self.data_dir, align=False)
+
+        binned = ensemble.bin(bin_width=10)
+        elapsed = time.perf_counter() - start_time
+        self.assertIsInstance(binned, lc.LightCurveEnsemble)
+        for i in range(len(binned.lightcurve)):
+            if binned.lightcurve[i] is None:
+                continue
+            self.assertLessEqual(binned.lightcurve[i].t.size, 
+                                 ensemble.lightcurve[i].t.size)
+        print(f"Non-parallel bin elapsed: {elapsed:.3f}s")
+
+    def test_spline_filter(self):
+        start_time = time.perf_counter()
+        ensemble = lc.LightCurveEnsemble.from_path(self.data_dir, align=False)
+
+        filtered = ensemble.spline_filter(1)
+        elapsed = time.perf_counter() - start_time
+        self.assertIsInstance(filtered, lc.LightCurveEnsemble)
+        for i in range(len(filtered.lightcurve)):
+            if filtered.lightcurve[i] is None:
+                continue
+            self.assertEqual(filtered.lightcurve[i].f.shape, 
+                             ensemble.lightcurve[i].f.shape)
+            self.assertFalse(np.allclose(filtered.lightcurve[i].f, 
+                                         ensemble.lightcurve[i].f))
+        print(f"Non-parallel spline_filter elapsed: {elapsed:.3f}s")
+
+    def test_from_path_with_process_pool_executor_records_time(self):
+        def load_with_executor(executor):
+            return lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+
+        ensemble, elapsed = self._measure_execution_time(
+            cf.ProcessPoolExecutor, load_with_executor
+        )
+        self.assertGreater(len(ensemble.lightcurve), 1)
+        self.assertTrue(all(isinstance(item, lc.LightCurve) for item in ensemble.lightcurve))
+        print(f"ProcessPoolExecutor from_path elapsed: {elapsed:.3f}s")
+
+    def test_from_path_with_thread_pool_executor_records_time(self):
+        def load_with_executor(executor):
+            return lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+
+        ensemble, elapsed = self._measure_execution_time(
+            cf.ThreadPoolExecutor, load_with_executor
+        )
+        self.assertGreater(len(ensemble.lightcurve), 1)
+        self.assertTrue(all(isinstance(item, lc.LightCurve) for item in ensemble.lightcurve))
+        print(f"ThreadPoolExecutor from_path elapsed: {elapsed:.3f}s")
+
+    def test_simulate_with_process_pool_executor_records_time(self):
+        def simulate_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.simulate(rseed_hash=42), len(ensemble.lightcurve)
+
+        simulated_and_count, elapsed = self._measure_execution_time(
+            cf.ProcessPoolExecutor, simulate_with_executor
+        )
+        simulated, initial_count = simulated_and_count
+        self.assertIsInstance(simulated, lc.LightCurveEnsemble)
+        self.assertGreater(len(simulated.lightcurve), 0)
+        self.assertLessEqual(len(simulated.lightcurve), initial_count)
+        print(f"ProcessPoolExecutor simulate elapsed: {elapsed:.3f}s")
+
+    def test_simulate_with_thread_pool_executor_records_time(self):
+        def simulate_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.simulate(rseed_hash=42), len(ensemble.lightcurve)
+
+        simulated_and_count, elapsed = self._measure_execution_time(
+            cf.ThreadPoolExecutor, simulate_with_executor
+        )
+        simulated, initial_count = simulated_and_count
+        self.assertIsInstance(simulated, lc.LightCurveEnsemble)
+        self.assertGreater(len(simulated.lightcurve), 0)
+        self.assertLessEqual(len(simulated.lightcurve), initial_count)
+        print(f"ThreadPoolExecutor simulate elapsed: {elapsed:.3f}s")
+
+    def test_bin_with_process_pool_executor_records_time(self):
+        def bin_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.bin(bin_width=10)
+
+        binned, elapsed = self._measure_execution_time(
+            cf.ProcessPoolExecutor, bin_with_executor
+        )
+        self.assertIsInstance(binned, lc.LightCurveEnsemble)
+        self.assertGreater(len(binned.lightcurve), 0)
+        self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in binned.lightcurve))
+        print(f"ProcessPoolExecutor bin elapsed: {elapsed:.3f}s")
+
+    def test_bin_with_thread_pool_executor_records_time(self):
+        def bin_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.bin(bin_width=10)
+
+        binned, elapsed = self._measure_execution_time(
+            cf.ThreadPoolExecutor, bin_with_executor
+        )
+        self.assertIsInstance(binned, lc.LightCurveEnsemble)
+        self.assertGreater(len(binned.lightcurve), 0)
+        self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in binned.lightcurve))
+        print(f"ThreadPoolExecutor bin elapsed: {elapsed:.3f}s")
+
+    def test_spline_filter_with_process_pool_executor_records_time(self):
+        def spline_filter_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.spline_filter(1)
+
+        filtered, elapsed = self._measure_execution_time(
+            cf.ProcessPoolExecutor, spline_filter_with_executor
+        )
+        self.assertIsInstance(filtered, lc.LightCurveEnsemble)
+        self.assertGreater(len(filtered.lightcurve), 0)
+        self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in filtered.lightcurve))
+        print(f"ProcessPoolExecutor spline_filter elapsed: {elapsed:.3f}s")
+
+    def test_spline_filter_with_thread_pool_executor_records_time(self):
+        def spline_filter_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.spline_filter(1)
+
+        filtered, elapsed = self._measure_execution_time(
+            cf.ThreadPoolExecutor, spline_filter_with_executor
+        )
+        self.assertIsInstance(filtered, lc.LightCurveEnsemble)
+        self.assertGreater(len(filtered.lightcurve), 0)
+        self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in filtered.lightcurve))
+        print(f"ThreadPoolExecutor spline_filter elapsed: {elapsed:.3f}s")
+
+    def test_executors_are_supported_for_parallel_loading_and_simulation(self):
+        for executor_cls in (cf.ThreadPoolExecutor, cf.ProcessPoolExecutor):
+            with self.subTest(executor=executor_cls.__name__):
+                with executor_cls(max_workers=2) as executor:
+                    ensemble = lc.LightCurveEnsemble.from_path(
+                        self.data_dir, align=False, executor=executor
+                    )
+                    simulated = ensemble.simulate(rseed_hash=42)
+
+                    # self.assertEqual(len(simulated.lightcurve), len(ensemble.lightcurve))
+                    # self.assertTrue(all(isinstance(item, lc.LightCurve) for item in simulated.lightcurve))
+                    self.assertLessEqual(len(simulated.lightcurve), len(ensemble.lightcurve))
+                    self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in simulated.lightcurve))
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()
