@@ -647,6 +647,9 @@ class LightCurve(object):
                                id=self.id, t_unit=self.t_unit, f_unit=self.f_unit)
             if in_place:
                 self = empty
+                return self
+            if n_realisation > 1:
+                return [copy.deepcopy(empty) for _ in range(n_realisation)]
             return empty
         if timescale < 0:
             raise ValueError("The timescale cannot be negative.")
@@ -771,16 +774,22 @@ class LightCurve(object):
                 self.w = empty.w
                 self.idf = empty.idf
                 return self
+            if n_realisation > 1:
+                return [copy.deepcopy(empty) for _ in range(n_realisation)]
             return empty
 
         i = (self.t - t_input[0]).astype(int)
         if in_place == False:
-            result = []
-            for r in range(n_realisation):
+            if n_realisation > 1:
+                ret = []
+                for r in range(n_realisation):
+                    syn = lightcurve_input[i] + np.random.normal(0, self.df)
+                    ret.append(self.__class__(self.t, syn, self.df, self.id,
+                                              self.t_unit, self.f_unit))
+            else:
                 syn = lightcurve_input[i] + np.random.normal(0, self.df)
-                result.append(self.__class__(self.t, syn, self.df, self.id,
-                                             self.t_unit, self.f_unit))
-            ret = result if n_realisation > 1 else result[0]
+                ret = self.__class__(self.t, syn, self.df, self.id,
+                                     self.t_unit, self.f_unit)
         else:
             assert(n_realisation == 1)
             self.f = lightcurve_input[i] + np.random.normal(0, self.df)
@@ -1032,8 +1041,10 @@ class LightCurveEnsemble(object):
             # efficient as it could be, but oh well …
             self.t = []
             self.t_n = []
-            for lc in self.lightcurve:
+            for i, lc in enumerate(self.lightcurve):
                 if lc is None:
+                    self.lightcurve[i] = LightCurve(np.array([]), np.array([]), 
+                                                    np.array([]))
                     continue
                 for t in lc.t:
                     if t < time_range[0] or t > time_range[1]:
@@ -1058,6 +1069,8 @@ class LightCurveEnsemble(object):
         rem = []
         for i, lc in enumerate(self.lightcurve):
             if lc is None:
+                self.lightcurve[i] = LightCurve(np.array([]), np.array([]), 
+                                                np.array([]))
                 continue
             if align:
                 lc.force_times(self.t)
@@ -1073,7 +1086,9 @@ class LightCurveEnsemble(object):
                 del self.lightcurve[r]
         else:
             for r in rem:
-                self.lightcurve[r] = None
+                self.lightcurve[r] = LightCurve(np.array([]), np.array([]), 
+                                                np.array([]), 
+                                                id=self.lightcurve[r].id)
 
         # Remove light curves if the mean is out of range.
         rem = []
@@ -1089,7 +1104,9 @@ class LightCurveEnsemble(object):
                 del self.lightcurve[r]
         else:
             for r in rem:
-                self.lightcurve[r] = None
+                self.lightcurve[r] = LightCurve(np.array([]), np.array([]), 
+                                                np.array([]), 
+                                                id=self.lightcurve[r].id)
 
     @classmethod
     def from_path(cls, path, align=True, min_t_n=1, min_length=1,
@@ -1187,6 +1204,8 @@ class LightCurveEnsemble(object):
             
         if in_place == False:
             sim_l = []
+            # A collection of simulated lightcurves, one for each light curve in
+            # the ensemble
 
             if self.executor is not None:
                 executor = self.executor
@@ -1202,24 +1221,40 @@ class LightCurveEnsemble(object):
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                            n_realisation, rseed_hash=rseed_hash,
-                                            t_range=t_range, std=sstd, mean=mmean))
+                    if n_realisation == 1:
+                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                     n_realisation, rseed_hash=rseed_hash,
+                                     t_range=t_range, std=sstd, mean=mmean))
+                    else:
+                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                     n_realisation, rseed_hash=rseed_hash,
+                                     t_range=t_range, std=sstd, mean=mmean))
+                sim_l = np.array(sim_l)
                     
-            if n_realisation > 1:
-                sim = [list(l) for l in zip(*sim_l)]
-                ret = []
-                if self.executor is not None:
-                    executor = self.executor
-                    chunk_s = max(1, int(len(sim) / (2 * executor._max_workers)))
-                    ret = executor.map(self.__class__, sim, chunksize=chunk_s)
-                else:
-                    for s in sim:
-                        ret.append(self.__class__(s))
-            else:
-                ret = self.__class__(sim_l, align=False)
+            if n_realisation == 1:
+                ret = self.__class__(sim_l, align=False, min_length=0,
+                                     remove_mode="None", executor=self.executor)
                 ret.aligned = self.aligned
-            return ret
+                return ret
+
+            ensembles = []
+            if self.executor is not None:
+                executor = self.executor
+                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers)))
+                ensemble_reals = np.transpose(sim_l) 
+                # sim_l is a list of the same underlying light curve with 
+                # different random errors, so we can just transpose it to get
+                # the r-th realisation of each light curve
+                ret = executor.map(self.__class__, ensemble_reals, chunksize=chunk_s)
+            else:    
+                for r in range(n_realisation):
+                    ensemble_reals = sim_l[:,r] # Get the r-th realisation of each light curve
+                    ret = self.__class__(ensemble_reals, align=False,
+                                         min_length=0, remove_mode="None",
+                                         executor=self.executor)
+                    ret.aligned = self.aligned
+                    ensembles.append(ret)
+            return ensembles
         else:
             if self.executor is not None:
                 executor = self.executor
@@ -1426,9 +1461,13 @@ class LightCurveEnsemble(object):
         else:
             for r in rem:
                 if in_place:
-                    self.lightcurve[r] = None
+                    self.lightcurve[r] = LightCurve(np.array([]), np.array([]), 
+                                                    np.array([]), 
+                                                    id=self.lightcurve[r].id)
                 else:
-                    lc[r] = None
+                    lc[r] = LightCurve(np.array([]), np.array([]), 
+                                       np.array([]), 
+                                       id=self.lightcurve[r].id)
         
         if not in_place:
             return self.__class__(lc, align=False)
@@ -1777,6 +1816,7 @@ def histogram_helper(arr, bin_size, path, header=""):
     np.savetxt(path, np.transpose([(hist_bin + 0.5 * bin_size)[:-1], hist]),
                fmt="%g %d", header=header)
 
+'''
 def graveyard():
         # Remove blacklisted points.
         if do_blacklist:
@@ -1809,3 +1849,4 @@ def graveyard():
             lc.df *= common_mode
             lc._bspline = None  # Reset!
 
+'''
