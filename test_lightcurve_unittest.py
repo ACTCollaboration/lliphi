@@ -292,7 +292,7 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
         self.assertGreater(len(binned.lightcurve), 0)
         self.assertTrue(all(isinstance(item, lc.LightCurve) for item in binned.lightcurve))
         print(f"ThreadPoolExecutor bin elapsed: {elapsed:.3f}s")
-    '''
+    
     def test_spline_filter_with_process_pool_executor(self):
         def spline_filter_with_executor(executor):
             ensemble = lc.LightCurveEnsemble.from_path(
@@ -336,7 +336,7 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
                     # self.assertTrue(all(isinstance(item, lc.LightCurve) for item in simulated.lightcurve))
                     self.assertLessEqual(len(simulated.lightcurve), len(ensemble.lightcurve))
                     self.assertTrue(all(item is None or isinstance(item, lc.LightCurve) for item in simulated.lightcurve))
-    '''
+    
 
 
 if __name__ == "__main__":
