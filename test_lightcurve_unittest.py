@@ -19,7 +19,7 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
         
     def _measure_execution_time(self, executor_cls, func):
         start_time = time.perf_counter()
-        with executor_cls(max_workers=10) as executor:
+        with executor_cls(max_workers=16) as executor:
             result = func(executor)
         elapsed = time.perf_counter() - start_time
         self.assertGreater(elapsed, 0.0)
@@ -258,6 +258,46 @@ class LightCurveEnsembleNotebookTests(unittest.TestCase):
         self.assertGreater(len(simulated.lightcurve), 0)
         print(f"ThreadPoolExecutor in-place simulate elapsed: {elapsed:.3f}s")
     
+    def test_simulate_n_realisations_with_process_pool_executor(self):
+        """Test simulating multiple realisations of lightcurves using 
+        ProcessPoolExecutor and measure the execution time."""
+        n_realisations = 3
+        def simulate_n_realisations_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.simulate(rseed_hash=42, n_realisation=n_realisations)
+
+        simulated, elapsed = self._measure_execution_time(
+            cf.ProcessPoolExecutor, simulate_n_realisations_with_executor
+        )
+
+        self.assertIsInstance(simulated, list)
+        self.assertEqual(len(simulated), n_realisations)
+        for ens in simulated:
+            self.assertIsInstance(ens, lc.LightCurveEnsemble)
+        print(f"ProcessPoolExecutor simulate with n_realisations elapsed: {elapsed:.3f}s")
+    
+    def test_simulate_n_realisations_with_thread_pool_executor(self):
+        """Test simulating multiple realisations of lightcurves using 
+        ThreadPoolExecutor and measure the execution time."""
+        n_realisations = 3
+        def simulate_n_realisations_with_executor(executor):
+            ensemble = lc.LightCurveEnsemble.from_path(
+                self.data_dir, align=False, executor=executor
+            )
+            return ensemble.simulate(rseed_hash=42, n_realisation=n_realisations)
+
+        simulated, elapsed = self._measure_execution_time(
+            cf.ThreadPoolExecutor, simulate_n_realisations_with_executor
+        )
+
+        self.assertIsInstance(simulated, list)
+        self.assertEqual(len(simulated), n_realisations)
+        for ens in simulated:
+            self.assertIsInstance(ens, lc.LightCurveEnsemble)
+        print(f"ThreadPoolExecutor simulate with n_realisations elapsed: {elapsed:.3f}s")
+
     
     def test_bin_with_process_pool_executor(self):
         """Test binning lightcurves using ProcessPoolExecutor and measure the

@@ -17,6 +17,7 @@ import concurrent.futures
 from functools import partial
 from itertools import repeat
 
+
 season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s14" : np.array([1393632000, 1422748800]),
                    "s15" : np.array([1422748800, 1456790400]),
@@ -1214,8 +1215,8 @@ class LightCurveEnsemble(object):
                         repeat(False), repeat(False), repeat(rseed_hash), 
                         repeat(t_range), std, mean]
                 chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
-                sim_l = list(executor.map(LightCurve.simulate, *args, 
-                                          chunksize=chunk_s))
+                sim_l = np.array(list(executor.map(LightCurve.simulate, *args,
+                                              chunksize=chunk_s)))
                 # Using chunksize = N / (K * C) to optimize run time
                 # N total iterations, K cores available, C constant factor (here set to 2)
             else:
@@ -1223,12 +1224,12 @@ class LightCurveEnsemble(object):
                     zip(self.lightcurve, timescale, f_idx, std, mean):
                     if n_realisation == 1:
                         sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                     n_realisation, rseed_hash=rseed_hash,
-                                     t_range=t_range, std=sstd, mean=mmean))
+                                                n_realisation, rseed_hash=rseed_hash,
+                                                t_range=t_range, std=sstd, mean=mmean))
                     else:
                         sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                     n_realisation, rseed_hash=rseed_hash,
-                                     t_range=t_range, std=sstd, mean=mmean))
+                                                n_realisation, rseed_hash=rseed_hash,
+                                                t_range=t_range, std=sstd, mean=mmean))
                 sim_l = np.array(sim_l)
                     
             if n_realisation == 1:
@@ -1238,14 +1239,15 @@ class LightCurveEnsemble(object):
                 return ret
 
             ensembles = []
+            
             if self.executor is not None:
                 executor = self.executor
-                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers)))
+                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * n_realisation)))
                 ensemble_reals = np.transpose(sim_l) 
                 # sim_l is a list of the same underlying light curve with 
                 # different random errors, so we can just transpose it to get
                 # the r-th realisation of each light curve
-                ret = executor.map(self.__class__, ensemble_reals, chunksize=chunk_s)
+                ensembles = list(executor.map(_make_ensemble, ensemble_reals, repeat(self.aligned), chunksize=chunk_s))
             else:    
                 for r in range(n_realisation):
                     ensemble_reals = sim_l[:,r] # Get the r-th realisation of each light curve
@@ -1254,6 +1256,7 @@ class LightCurveEnsemble(object):
                                          executor=self.executor)
                     ret.aligned = self.aligned
                     ensembles.append(ret)
+                    
             return ensembles
         else:
             if self.executor is not None:
@@ -1310,7 +1313,7 @@ class LightCurveEnsemble(object):
             f_unit = self.lightcurve[0].f_unit
         return LightCurve(t, f, df, id=id, t_unit=t_unit, f_unit=f_unit,
                           duplicate_t=duplicate_t)
-
+    
     def consolidate(self, id_attr=["name", "freq"], in_place=False, 
                     duplicate_t=None):
         """Consolidate groups of lightcurves into single light curves.
@@ -1815,6 +1818,13 @@ def histogram_helper(arr, bin_size, path, header=""):
     hist, _ = np.histogram(arr, bins=hist_bin)
     np.savetxt(path, np.transpose([(hist_bin + 0.5 * bin_size)[:-1], hist]),
                fmt="%g %d", header=header)
+
+def _make_ensemble(ensembles, aligned, executor=None):
+    # Module-level helper so it is picklable by ProcessPoolExecutor.
+    ret = LightCurveEnsemble(ensembles, align=False, min_length=0,
+                             remove_mode="None", executor=executor)
+    ret.aligned = aligned
+    return ret
 
 '''
 def graveyard():
