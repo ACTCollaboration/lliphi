@@ -645,7 +645,8 @@ class LightCurve(object):
 
         if self.t.shape[0] < min_n_t:
             empty = LightCurve(np.array([]), np.array([]), np.array([]), 
-                               id=self.id, t_unit=self.t_unit, f_unit=self.f_unit)
+                               id=self.id, t_unit=self.t_unit, 
+                               f_unit=self.f_unit)
             if in_place:
                 self = empty
                 return self
@@ -764,7 +765,11 @@ class LightCurve(object):
         np.random.seed()
         assert(n_realisation > 0)
 
-        if self.t.shape[0] == 0 or t_input.size == 0 or lightcurve_input.size == 0:
+        if (
+            self.t.shape[0] == 0 
+            or t_input.size == 0 
+            or lightcurve_input.size == 0
+        ):
             empty = self.__class__(np.array([]), np.array([]), np.array([]),
                                    id=self.id, t_unit=self.t_unit,
                                    f_unit=self.f_unit)
@@ -1036,25 +1041,24 @@ class LightCurveEnsemble(object):
             if self.executor is not None:
                 executor = self.executor
                 args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
-                        repeat(min_n_t), repeat(n_realisation), repeat(in_place), 
-                        repeat(False), repeat(False), repeat(rseed_hash), 
-                        repeat(t_range), std, mean]
-                chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                     (2 * executor._max_workers)))
                 sim_l = np.array(list(executor.map(LightCurve.simulate, *args,
                                               chunksize=chunk_s)))
                 # Using chunksize = N / (K * C) to optimize run time
-                # N total iterations, K cores available, C constant factor (here set to 2)
+                # N total iterations, K cores available, C constant factor 
+                # (here set to 2)
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    if n_realisation == 1:
-                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                                n_realisation, rseed_hash=rseed_hash,
-                                                t_range=t_range, std=sstd, mean=mmean))
-                    else:
-                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                                n_realisation, rseed_hash=rseed_hash,
-                                                t_range=t_range, std=sstd, mean=mmean))
+                    sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                            n_realisation, 
+                                            rseed_hash=rseed_hash,
+                                            t_range=t_range, std=sstd, 
+                                            mean=mmean))
                 sim_l = np.array(sim_l)
                     
             if n_realisation == 1:
@@ -1067,15 +1071,19 @@ class LightCurveEnsemble(object):
             
             if self.executor is not None:
                 executor = self.executor
-                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * n_realisation)))
+                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * 
+                                                   n_realisation)))
                 ensemble_reals = np.transpose(sim_l) 
                 # sim_l is a list of the same underlying light curve with 
                 # different random errors, so we can just transpose it to get
                 # the r-th realisation of each light curve
-                ensembles = list(executor.map(_make_ensemble, ensemble_reals, repeat(self.aligned), chunksize=chunk_s))
+                ensembles = list(executor.map(_make_ensemble, ensemble_reals, 
+                                              repeat(self.aligned), 
+                                              chunksize=chunk_s))
             else:    
                 for r in range(n_realisation):
-                    ensemble_reals = sim_l[:,r] # Get the r-th realisation of each light curve
+                    # Get the r-th realisation of each light curve
+                    ensemble_reals = sim_l[:,r] 
                     ret = self.__class__(ensemble_reals, align=False,
                                          min_length=0, remove_mode="None",
                                          executor=self.executor)
@@ -1086,22 +1094,20 @@ class LightCurveEnsemble(object):
         else:
             if self.executor is not None:
                 executor = self.executor
-                futures = [executor.submit(l.simulate, timescale[i], cutoff_width, 
-                                           f_idx[i], min_n_t, 1, True, rseed_hash=rseed_hash, 
-                                           t_range=t_range, std=std[i], mean=mean[i]) 
-                                           for i, l in enumerate(self.lightcurve)]
-                for future in concurrent.futures.as_completed(futures):
-                    try:
-                        future.result()
-                    except Exception as exc:
-                        print(f"Error occurred while simulating light curve: {exc}")
+                args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                        (2 * executor._max_workers)))
+                executor.map(LightCurve.simulate, *args,
+                             chunksize=chunk_s)
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    if l is not None:
-                        l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
-                                   rseed_hash=rseed_hash, t_range=t_range,
-                                   std=sstd, mean=mmean)
+                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
+                                rseed_hash=rseed_hash, t_range=t_range,
+                                std=sstd, mean=mmean)
             return self
 
     def collapse(self, id=None, t_unit=None, f_unit=None, duplicate_t=None):
@@ -1202,7 +1208,8 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+            chunk_s = max(1, int(len(self.lightcurve) / 
+                                 (2 * executor._max_workers)))
             new_l = executor.map(
                 LightCurve.bin,
                 self.lightcurve,
@@ -1265,7 +1272,8 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+            chunk_s = max(1, int(len(self.lightcurve) / 
+                                 (2 * executor._max_workers)))
             lc = list(executor.map(LightCurve.spline_filter, self.lightcurve, 
                                    repeat(knot_space), repeat(in_place), 
                                    chunksize=chunk_s))
