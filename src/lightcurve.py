@@ -17,7 +17,9 @@ import concurrent.futures
 from functools import partial
 from itertools import repeat
 
+import yaml
 
+'''
 season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s14" : np.array([1393632000, 1422748800]),
                    "s15" : np.array([1422748800, 1456790400]),
@@ -64,7 +66,25 @@ eff_synch_freq = {
              "ar5": 149.2,
              "ar6": 147.8},
     "f220": {"ar4": 225.0},
-}
+}'''
+
+with open("../src/.lightcurve.conf", "r") as f:
+    config = yaml.safe_load(f)
+
+    season_def_unix = config["season_def_unix"]
+    season_def = config["season_def"]
+    freq_arr_all = config["freq_arr_all"]
+    eff_synch_freq = config["eff_synch_freq"]
+
+    for val in season_def_unix.values():
+        val = np.array(val)
+
+    for val in season_def.values():
+        val = np.array(val)
+
+    for i in range(len(freq_arr_all)):
+        freq_arr_all[i] = tuple(freq_arr_all[i])
+
 
 class LightCurveID(object):
     """
@@ -645,7 +665,8 @@ class LightCurve(object):
 
         if self.t.shape[0] < min_n_t:
             empty = LightCurve(np.array([]), np.array([]), np.array([]), 
-                               id=self.id, t_unit=self.t_unit, f_unit=self.f_unit)
+                               id=self.id, t_unit=self.t_unit, 
+                               f_unit=self.f_unit)
             if in_place:
                 self = empty
                 return self
@@ -739,9 +760,9 @@ class LightCurve(object):
 
         Parameters
         ----------
-        t_input : np.array
+        t : np.array
             The input timestamps.
-        lightcurve_input : np.array
+        input_lightcurve : np.array
             The input light curves.
         n_realisation : int
             If > 1, then return a list of lightcurves that have the same
@@ -764,7 +785,11 @@ class LightCurve(object):
         np.random.seed()
         assert(n_realisation > 0)
 
-        if self.t.shape[0] == 0 or t_input.size == 0 or lightcurve_input.size == 0:
+        if (
+            self.t.shape[0] == 0 
+            or t_input.size == 0 
+            or lightcurve_input.size == 0
+        ):
             empty = self.__class__(np.array([]), np.array([]), np.array([]),
                                    id=self.id, t_unit=self.t_unit,
                                    f_unit=self.f_unit)
@@ -1139,10 +1164,10 @@ class LightCurveEnsemble(object):
         return cls(lc, align, min_t_n, min_length, time_range, 
                    executor=executor)
 
-    def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
-                 n_realisation=1, in_place=False, rseed_hash=None, t_range=None, 
-                 std=None, mean=None):
-        """Create an ensemble synthetic light curve based on this ensemble.
+    def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
+                 min_n_t=5, n_realisation=1, in_place=False, rseed_hash=None,
+                 t_range=None, std=None, mean=None):
+        """Create an ensemple synthetic light curve based on this ensemble.
 
         The synthetic light curves are constructed as described in the
         `LightCurve.simulate` docstring.
@@ -1227,25 +1252,24 @@ class LightCurveEnsemble(object):
             if self.executor is not None:
                 executor = self.executor
                 args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
-                        repeat(min_n_t), repeat(n_realisation), repeat(in_place), 
-                        repeat(False), repeat(False), repeat(rseed_hash), 
-                        repeat(t_range), std, mean]
-                chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                     (2 * executor._max_workers)))
                 sim_l = np.array(list(executor.map(LightCurve.simulate, *args,
-                                                   chunksize=chunk_s)))
+                                              chunksize=chunk_s)))
                 # Using chunksize = N / (K * C) to optimize run time
-                # N total iterations, K cores available, C constant factor (here set to 2)
+                # N total iterations, K cores available, C constant factor 
+                # (here set to 2)
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    if n_realisation == 1:
-                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                                n_realisation, rseed_hash=rseed_hash,
-                                                t_range=t_range, std=sstd, mean=mmean))
-                    else:
-                        sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
-                                                n_realisation, rseed_hash=rseed_hash,
-                                                t_range=t_range, std=sstd, mean=mmean))
+                    sim_l.append(l.simulate(ts, cutoff_width, ff, min_n_t,
+                                            n_realisation, 
+                                            rseed_hash=rseed_hash,
+                                            t_range=t_range, std=sstd, 
+                                            mean=mmean))
                 sim_l = np.array(sim_l)
                     
             if n_realisation == 1:
@@ -1258,15 +1282,19 @@ class LightCurveEnsemble(object):
             
             if self.executor is not None:
                 executor = self.executor
-                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * n_realisation)))
+                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * 
+                                                   n_realisation)))
                 ensemble_reals = np.transpose(sim_l) 
                 # sim_l is a list of the same underlying light curve with 
                 # different random errors, so we can just transpose it to get
                 # the r-th realisation of each light curve
-                ensembles = list(executor.map(_make_ensemble, ensemble_reals, repeat(self.aligned), chunksize=chunk_s))
+                ensembles = list(executor.map(_make_ensemble, ensemble_reals, 
+                                              repeat(self.aligned), 
+                                              chunksize=chunk_s))
             else:    
                 for r in range(n_realisation):
-                    ensemble_reals = sim_l[:,r] # Get the r-th realisation of each light curve
+                    # Get the r-th realisation of each light curve
+                    ensemble_reals = sim_l[:,r] 
                     ret = self.__class__(ensemble_reals, align=False,
                                          min_length=0, remove_mode="None",
                                          executor=self.executor)
@@ -1277,186 +1305,180 @@ class LightCurveEnsemble(object):
         else:
             if self.executor is not None:
                 executor = self.executor
-                futures = [executor.submit(l.simulate, timescale[i], cutoff_width, 
-                                           f_idx[i], min_n_t, 1, True, rseed_hash=rseed_hash, 
-                                           t_range=t_range, std=std[i], mean=mean[i]) 
-                                           for i, l in enumerate(self.lightcurve)]
-                for future in concurrent.futures.as_completed(futures):
-                    try:
-                        future.result()
-                    except Exception as exc:
-                        print(f"Error occurred while simulating light curve: {exc}")
+                args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                        (2 * executor._max_workers)))
+                executor.map(LightCurve.simulate, *args,
+                             chunksize=chunk_s)
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    if l is not None:
-                        l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
-                                   rseed_hash=rseed_hash, t_range=t_range,
-                                   std=sstd, mean=mmean)
+                    l.simulate(ts, cutoff_width, ff, min_n_t, 1, True,
+                                rseed_hash=rseed_hash, t_range=t_range,
+                                std=sstd, mean=mmean)
             return self
 
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                 n_realisation=1, in_place=False, rseed_hash=None, t_range=None, 
                 std=None, mean=None, max_iter=1000, epsilon=1e-5, 
                 interpolate=True):
-            """Create an ensemble synthetic light curve based on this ensemble, 
-            using the Emmanoulopoulos et al. (2013) algorithm [EMP13].
-    
-            The synthetic light curves are constructed as described in the
-            `LightCurve.simulate` docstring.
-    
-            Parameters
-            ----------
-            timescale : float or array of floats
-                The minimum timescale for the light curve. It defines a cutoff in
-                frequency space, above which the power is zero (with a smooth
-                transition to zero defined by `cutoff_width`. If an array, one
-                timescale per light curve is expected.
-            cutoff_width : float
-                The frequency cutoff goes to zero as a cosine, with a width
-                specified by this parameter, in units of the minimum Fourier
-                frequency.
-            f_idx : float or array of floats
-                Below the frequency cutoff, the power spectrum has a powerlaw shape,
-                f**f_idx. If an array, one value per light curve is expected.
-            min_n_t : int
-                If the number of timestamps for a lightcurve is less than
-                `min_n_t`, it is listed as `None`.
-            n_realisation : int
-                If > 1, then return a list of ensembles, where the underlying
-                light curves do not vary from ensemble to ensemble but have
-                different, random errors.
-            in_place : bool
-                If True, replace the current light curve with the simulation. This
-                cannot be True if `n_realisation` > 1.
-            rseed_hash : int or None
-                If not None, then set the random seed to the hash of the object name
-                plus rseed_hash: this is done for generating the lightcurve, but the
-                seed is reset randomly for drawing the scattered points around the
-                lightcurve. This allows multiple realisations of the same underlying
-                light curve.
-            std: float or [float] or None
-                If not None, then set the variance of the curve to this value rather
-                than using the variance of the original light curve. If an array,
-                there should be one per light curve in the ensemble.
-            mean: float or [float] or None
-                If not None, then set the mean of the curve to this value rather
-                than using the mean of the original light curve. Note: you may get
-                negative values in the light curves. If an array, there should be
-                one per light curve in the ensemble.
-    
-            Returns
-            -------
-            A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
-            instances if `n_realization` > 1, or `self` if `in_place` is True.
-            """
-            # Errors
-            if isinstance(std, list):
-                if len(std) != len(self.lightcurve):
-                    raise ValueError("The number of std's must equal the "
-                                     "number of light curves.")
-            if isinstance(mean, list):
-                if len(mean) != len(self.lightcurve):
-                    raise ValueError("The number of means must equal the "
-                                     "number of light curves.")
-            if isinstance(timescale, list):
-                if len(timescale) != len(self.lightcurve):
-                    raise ValueError("The number of timescales must equal the "
-                                     "number of light curves.")
-            if isinstance(f_idx, list):
-                if len(f_idx) != len(self.lightcurve):
-                    raise ValueError("The number of f_idx's must equal the "
-                                     "number of light curves.")
+        """Create an ensemble synthetic light curve based on this ensemble, 
+        using the Emmanoulopoulos et al. (2013) algorithm [EMP13].
+
+        The synthetic light curves are constructed as described in the
+        `LightCurve.simulate` docstring.
+
+        Parameters
+        ----------
+        timescale : float or array of floats
+            The minimum timescale for the light curve. It defines a cutoff in
+            frequency space, above which the power is zero (with a smooth
+            transition to zero defined by `cutoff_width`. If an array, one
+            timescale per light curve is expected.
+        cutoff_width : float
+            The frequency cutoff goes to zero as a cosine, with a width
+            specified by this parameter, in units of the minimum Fourier
+            frequency.
+        f_idx : float or array of floats
+            Below the frequency cutoff, the power spectrum has a powerlaw shape,
+            f**f_idx. If an array, one value per light curve is expected.
+        min_n_t : int
+            If the number of timestamps for a lightcurve is less than
+            `min_n_t`, it is listed as `None`.
+        n_realisation : int
+            If > 1, then return a list of ensembles, where the underlying
+            light curves do not vary from ensemble to ensemble but have
+            different, random errors.
+        in_place : bool
+            If True, replace the current light curve with the simulation. This
+            cannot be True if `n_realisation` > 1.
+        rseed_hash : int or None
+            If not None, then set the random seed to the hash of the object name
+            plus rseed_hash: this is done for generating the lightcurve, but the
+            seed is reset randomly for drawing the scattered points around the
+            lightcurve. This allows multiple realisations of the same underlying
+            light curve.
+        std: float or [float] or None
+            If not None, then set the variance of the curve to this value rather
+            than using the variance of the original light curve. If an array,
+            there should be one per light curve in the ensemble.
+        mean: float or [float] or None
+            If not None, then set the mean of the curve to this value rather
+            than using the mean of the original light curve. Note: you may get
+            negative values in the light curves. If an array, there should be
+            one per light curve in the ensemble.
+
+        Returns
+        -------
+        A LightCurveEnsemble instance, or a list of LightCurveEnsemble 
+        instances if `n_realization` > 1, or `self` if `in_place` is True.
+        """
+        # Errors
+        if isinstance(std, list):
+            if len(std) != len(self.lightcurve):
+                raise ValueError("The number of std's must equal the "
+                                 "number of light curves.")
+        if isinstance(mean, list):
+            if len(mean) != len(self.lightcurve):
+                raise ValueError("The number of means must equal the "
+                                 "number of light curves.")
+        if isinstance(timescale, list):
+            if len(timescale) != len(self.lightcurve):
+                raise ValueError("The number of timescales must equal the "
+                                 "number of light curves.")
+        if isinstance(f_idx, list):
+            if len(f_idx) != len(self.lightcurve):
+                raise ValueError("The number of f_idx's must equal the "
+                                 "number of light curves.")
+        
+        if not isinstance(timescale, list):
+            timescale = [timescale] * len(self.lightcurve)
+        if not isinstance(f_idx, list):
+            f_idx = [f_idx] * len(self.lightcurve)
+        if not isinstance(mean, list):
+            mean = [mean] * len(self.lightcurve)
+        if not isinstance(std, list):
+            std = [std] * len(self.lightcurve)
             
-            if not isinstance(timescale, list):
-                timescale = [timescale] * len(self.lightcurve)
-            if not isinstance(f_idx, list):
-                f_idx = [f_idx] * len(self.lightcurve)
-            if not isinstance(mean, list):
-                mean = [mean] * len(self.lightcurve)
-            if not isinstance(std, list):
-                std = [std] * len(self.lightcurve)
-                
-            if in_place == False:
-                sim_l = []
-                # A collection of simulated lightcurves, one for each light curve in
-                # the ensemble 
-    
-                if self.executor is not None:
-                    executor = self.executor
-                    args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
-                            repeat(min_n_t), repeat(n_realisation), repeat(in_place), 
-                            repeat(False), repeat(False), repeat(rseed_hash), 
-                            repeat(t_range), std, mean, repeat(max_iter), 
-                            repeat(epsilon), repeat(interpolate)]
-                    chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
-                    sim_l = np.array(list(executor.map(LightCurve.sim_emp, *args,
-                                                       chunksize=chunk_s)))
-                    # Using chunksize = N / (K * C) to optimize run time
-                    # N total iterations, K cores available, C constant factor (here set to 2)
-                else:
-                    for l, ts, ff, sstd, mmean in \
-                        zip(self.lightcurve, timescale, f_idx, std, mean):
-                        if n_realisation == 1:
-                            sim_l.append(l.sim_emp(ts, cutoff_width, ff, min_n_t,
-                                                   n_realisation, rseed_hash=rseed_hash,
-                                                   t_range=t_range, std=sstd, mean=mmean, 
-                                                   max_iter=max_iter, epsilon=epsilon,
-                                                   interpolate=interpolate))
-                        else:
-                            sim_l.append(l.sim_emp(ts, cutoff_width, ff, min_n_t,
-                                                   n_realisation, rseed_hash=rseed_hash,
-                                                   t_range=t_range, std=sstd, mean=mmean,
-                                                   max_iter=max_iter, epsilon=epsilon,
-                                                   interpolate=interpolate))
-                    sim_l = np.array(sim_l)
-                        
-                if n_realisation == 1:
-                    ret = self.__class__(sim_l, align=False, min_length=0,
-                                         remove_mode="None", executor=self.executor)
-                    ret.aligned = self.aligned
-                    return ret
-    
-                ensembles = []
-                
-                if self.executor is not None:
-                    executor = self.executor
-                    chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * n_realisation)))
-                    ensemble_reals = np.transpose(sim_l) 
-                    # sim_l is a list of the same underlying light curve with 
-                    # different random errors, so we can just transpose it to get
-                    # the r-th realisation of each light curve
-                    ensembles = list(executor.map(_make_ensemble, ensemble_reals, repeat(self.aligned), chunksize=chunk_s))
-                else:    
-                    for r in range(n_realisation):
-                        ensemble_reals = sim_l[:,r] # Get the r-th realisation of each light curve
-                        ret = self.__class__(ensemble_reals, align=False,
-                                             min_length=0, remove_mode="None",
-                                             executor=self.executor)
-                        ret.aligned = self.aligned
-                        ensembles.append(ret)
-                        
-                return ensembles
+        if in_place == False:
+            sim_l = []
+            # A collection of simulated lightcurves, one for each light curve in
+            # the ensemble
+
+            if self.executor is not None:
+                executor = self.executor
+                args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                     (2 * executor._max_workers)))
+                sim_l = np.array(list(executor.map(LightCurve.sim_emp, *args,
+                                                   chunksize=chunk_s)))
+                # Using chunksize = N / (K * C) to optimize run time
+                # N total iterations, K cores available, C constant factor 
+                # (here set to 2)
             else:
-                if self.executor is not None:
-                    executor = self.executor
-                    futures = [executor.submit(l.sim_emp, timescale[i], cutoff_width, 
-                                               f_idx[i], min_n_t, 1, True, rseed_hash=rseed_hash, 
-                                               t_range=t_range, std=std[i], mean=mean[i]) 
-                                               for i, l in enumerate(self.lightcurve)]
-                    for future in concurrent.futures.as_completed(futures):
-                        try:
-                            future.result()
-                        except Exception as exc:
-                            print(f"Error occurred while simulating light curve: {exc}")
-                else:
-                    for l, ts, ff, sstd, mmean in \
-                        zip(self.lightcurve, timescale, f_idx, std, mean):
-                        if l is not None:
-                            l.sim_emp(ts, cutoff_width, ff, min_n_t, 1, True,
-                                      rseed_hash=rseed_hash, t_range=t_range,
-                                      std=sstd, mean=mmean)
-                return self
+                for l, ts, ff, sstd, mmean in \
+                    zip(self.lightcurve, timescale, f_idx, std, mean):
+                    sim_l.append(l.sim_emp(ts, cutoff_width, ff, min_n_t,
+                                           n_realisation, 
+                                           rseed_hash=rseed_hash,
+                                           t_range=t_range, std=sstd, 
+                                           mean=mmean))
+                sim_l = np.array(sim_l)
+                    
+            if n_realisation == 1:
+                ret = self.__class__(sim_l, align=False, min_length=0,
+                                     remove_mode="None", executor=self.executor)
+                ret.aligned = self.aligned
+                return ret
+
+            ensembles = []
+            
+            if self.executor is not None:
+                executor = self.executor
+                chunk_s = max(1, int(len(sim_l) / (2 * executor._max_workers * 
+                                                   n_realisation)))
+                ensemble_reals = np.transpose(sim_l) 
+                # sim_l is a list of the same underlying light curve with 
+                # different random errors, so we can just transpose it to get
+                # the r-th realisation of each light curve
+                ensembles = list(executor.map(_make_ensemble, ensemble_reals, 
+                                              repeat(self.aligned), 
+                                              chunksize=chunk_s))
+            else:    
+                for r in range(n_realisation):
+                    # Get the r-th realisation of each light curve
+                    ensemble_reals = sim_l[:,r] 
+                    ret = self.__class__(ensemble_reals, align=False,
+                                         min_length=0, remove_mode="None",
+                                         executor=self.executor)
+                    ret.aligned = self.aligned
+                    ensembles.append(ret)
+                    
+            return ensembles
+        else:
+            if self.executor is not None:
+                executor = self.executor
+                args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
+                        repeat(min_n_t), repeat(n_realisation), 
+                        repeat(in_place), repeat(False), repeat(False), 
+                        repeat(rseed_hash), repeat(t_range), std, mean]
+                chunk_s = max(1, int(len(self.lightcurve) / 
+                                        (2 * executor._max_workers)))
+                executor.map(LightCurve.sim_emp, *args,
+                             chunksize=chunk_s)
+            else:
+                for l, ts, ff, sstd, mmean in \
+                    zip(self.lightcurve, timescale, f_idx, std, mean):
+                    l.sim_emp(ts, cutoff_width, ff, min_n_t, 1, True,
+                              rseed_hash=rseed_hash, t_range=t_range, std=sstd, 
+                              mean=mmean)
+            return self
 
     def collapse(self, id=None, t_unit=None, f_unit=None, duplicate_t=None):
         """Collapse all the lightcurves into a single lightcurve.
@@ -1556,7 +1578,8 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+            chunk_s = max(1, int(len(self.lightcurve) / 
+                                 (2 * executor._max_workers)))
             new_l = executor.map(
                 LightCurve.bin,
                 self.lightcurve,
@@ -1619,7 +1642,8 @@ class LightCurveEnsemble(object):
         """
         if self.executor is not None:
             executor = self.executor
-            chunk_s = max(1, int(len(self.lightcurve) / (2 * executor._max_workers)))
+            chunk_s = max(1, int(len(self.lightcurve) / 
+                                 (2 * executor._max_workers)))
             lc = list(executor.map(LightCurve.spline_filter, self.lightcurve, 
                                    repeat(knot_space), repeat(in_place), 
                                    chunksize=chunk_s))
