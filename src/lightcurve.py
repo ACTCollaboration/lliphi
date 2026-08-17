@@ -926,6 +926,8 @@ class LightCurveEnsemble(object):
         for i, lc in enumerate(self.lightcurve):
             if lc is None:
                 continue
+            if len(lc.f) == 0:
+                continue
             m = lc.f_nonzero().mean()
             if m < mean_range[0] or m > mean_range[1]:
                 rem.append(i)
