@@ -19,54 +19,6 @@ from itertools import repeat
 
 import yaml
 
-'''
-season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
-                   "s14" : np.array([1393632000, 1422748800]),
-                   "s15" : np.array([1422748800, 1456790400]),
-                   "s16" : np.array([1456790400, 1488326400]),
-                   "s17" : np.array([1488326400, 1519862400]),
-                   "s18" : np.array([1519862400, 1548979200]),
-                   "s19" : np.array([1548979200, 1580515200]),
-                   "s20" : np.array([1580515200, 1656720000])}
-#                   "s21" : np.array([1611446400, 1646092800])}
-# The following is in MJD, derived from the C-times above.
-season_def = {"s13" : np.array([56352, 56717]),
-              "s14" : np.array([56717, 57054]),
-              "s15" : np.array([57054, 57448]),
-              "s16" : np.array([57448, 57813]),
-              "s17" : np.array([57813, 58178]),
-              "s18" : np.array([58178, 58515]),
-              "s19" : np.array([58515, 58880]),
-              "s20" : np.array([58880, 59762])}
-
-#              "s21" : np.array([59238, 59639])}
-
-freq_arr_all = [("f150", "ar1"),
-                ("f150", "ar2"),
-                ("f090", "ar3"),
-                ("f150", "ar3"),
-                ("f150", "ar4"),
-                ("f220", "ar4"),
-                ("f090", "ar5"),
-                ("f150", "ar5"),
-                ("f090", "ar6"),
-                ("f150", "ar6")]
-
-# The following are the effective frequencies for synchrotron point sources for
-# each array. From the May 2022 draft of the passbands paper (Hasselfield et
-# al).
-eff_synch_freq = {
-    "f090": {"ar3":  93.2,
-             "ar5":  96.5,
-             "ar6":  95.3},
-    "f150": {"ar1": 145.3,
-             "ar2": 145.7,
-             "ar3": 144.7,
-             "ar4": 148.3,
-             "ar5": 149.2,
-             "ar6": 147.8},
-    "f220": {"ar4": 225.0},
-}'''
 
 with open("../src/.lightcurve.conf", "r") as f:
     config = yaml.safe_load(f)
@@ -834,7 +786,8 @@ class LightCurve(object):
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                 n_realisation=1, in_place=False, return_fft=False,
                 return_raw=False, rseed_hash=None, t_range=None, std=None, 
-                mean=None, max_iter=1000, epsilon=1e-5, interpolate=True):
+                mean=None, max_iter=1000, epsilon=1e-5, interpolate=True,
+                interp_space=0.5):
         """Create a synthetic light curve based on this light curve using the 
         Emmanoulopoulos et al. (2013) algorithm [EMP13].
 
@@ -896,7 +849,12 @@ class LightCurve(object):
             False, then the EMP13 algorithm is applied to the original light 
             curve, and the output light curve is sampled at the same timestamps
             as the original light curve.
-        
+        interp_space: float
+            The spacing of the regular grid of timestamps for interpolation. 
+            Only used if `interpolate` is True. If the spacing between two 
+            consecutive timestamps in the original light curve is larger than 
+            `interp_space`, then the interpolation is performed.
+
         Returns
         -------
         A LightCurve instance, or a list of LightCurve instances if
@@ -937,26 +895,30 @@ class LightCurve(object):
             assert(in_place == False)
             sim_list = []
             for r in range(n_realisation):
-                sim_list.append(self.sim_emp(timescale=timescale, 
-                                             cutoff_width=cutoff_width, 
-                                             f_idx=f_idx, min_n_t=min_n_t, 
-                                             n_realisation=1, in_place=False, 
-                                             return_fft=return_fft, return_raw=return_raw, 
-                                             rseed_hash=rseed_hash, t_range=t_range, 
-                                             std=std, mean=mean, max_iter=max_iter, 
-                                             epsilon=epsilon, interpolate=interpolate))
+                args = [timescale, cutoff_width, f_idx, min_n_t, 1, False,
+                        return_fft, return_raw, rseed_hash, t_range, std, mean,
+                        max_iter, epsilon, interpolate, interp_space]
+                sim_list.append(self.sim_emp(*args))
             return sim_list
         else:
             sim_source = copy.deepcopy(self)
 
             if interpolate:
-                for i in range(len(self.t)):
-                    if self.t[i] - self.t[i-1] > timescale:
-                        interp_t = np.arange(self.t[i-1] + timescale, self.t[i], step=timescale)
-                        sim_source.t = np.insert(sim_source.t, i, interp_t)
-                        sim_source.f = np.insert(sim_source.f, i, np.interp(interp_t, self.t, self.f))
-                        sim_source.df = np.insert(sim_source.df, i, np.interp(interp_t, self.t, self.df))
+                i = 0
+                while i < len(sim_source.t) - 1:
+                    if sim_source.t[i+1] - sim_source.t[i] > interp_space:
+                        interp_t = np.arange(sim_source.t[i] + interp_space, 
+                                             sim_source.t[i+1], 
+                                             step=interp_space)
+                        sim_source.t = np.insert(sim_source.t, i+1, interp_t)
+                        sim_source.f = np.insert(sim_source.f, i+1, 
+                                                 np.interp(interp_t, self.t, 
+                                                           self.f))
+                        sim_source.df = np.insert(sim_source.df, i+1, 
+                                                  np.interp(interp_t, self.t, 
+                                                            self.df))
                         i += len(interp_t)
+                    i += 1
                 # interp_t = np.arange(self.t[0], self.t[-1]+timescale, step=timescale)
                 # sim_source.t = interp_t
                 # sim_source.f = np.interp(interp_t, self.t, self.f)
@@ -974,9 +936,10 @@ class LightCurve(object):
             x_sim_k = np.random.uniform(sim_source.f-1, sim_source.f+1)
 
             converged = False
+            iteration = 0
 
-            while not converged and max_iter > 0:
-                max_iter -= 1
+            while not converged and iteration < max_iter:
+                iteration += 1
 
                 #if lomb_scargle:
                 #    Amp_norm = np.abs(x_norm.lombscargle())
@@ -984,7 +947,8 @@ class LightCurve(object):
                 #else:
                 phi_sim_k = np.angle(np.fft.fft(x_sim_k))
 
-                freq_adj = Amp_norm * np.cos(phi_sim_k) + 1j * Amp_norm * np.sin(phi_sim_k)
+                freq_adj = (Amp_norm * np.cos(phi_sim_k) + 
+                            1j * Amp_norm * np.sin(phi_sim_k))
                 x_sim_adj = np.fft.ifft(freq_adj).real
                 #if lomb_scargle:
                 #    x_sim_adj = np.interp(sim_source.t, np.arange(n_day), x_sim_adj)
@@ -1324,7 +1288,7 @@ class LightCurveEnsemble(object):
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                 n_realisation=1, in_place=False, rseed_hash=None, t_range=None, 
                 std=None, mean=None, max_iter=1000, epsilon=1e-5, 
-                interpolate=True):
+                interpolate=True, interp_space=0.5):
         """Create an ensemble synthetic light curve based on this ensemble, 
         using the Emmanoulopoulos et al. (2013) algorithm [EMP13].
 
@@ -1370,6 +1334,26 @@ class LightCurveEnsemble(object):
             than using the mean of the original light curve. Note: you may get
             negative values in the light curves. If an array, there should be
             one per light curve in the ensemble.
+        max_iter: int
+            The maximum number of iterations to perform in the EMP13 algorithm. 
+            If the algorithm has not converged after this many iterations, then 
+            the current version of the light curve is returned, with a warning.
+        epsilon: float
+            The EMP13 algorithm is considered to have converged when the maximum
+            difference between the light curve in successive iterations is less
+            than `epsilon` times the standard deviation of the light curve.
+        interpolate: bool
+            If True, then the input light curve is linearly interpolated to a
+            regular grid of timestamps before applying the EMP13 algorithm, and 
+            the output light curve is sampled at the same regular timestamps. If
+            False, then the EMP13 algorithm is applied to the original light 
+            curve, and the output light curve is sampled at the same timestamps
+            as the original light curve.
+        interp_space: float
+            The spacing of the regular grid of timestamps for interpolation. 
+            Only used if `interpolate` is True. If the spacing between two 
+            consecutive timestamps in the original light curve is larger than 
+            `interp_space`, then the interpolation is performed.
 
         Returns
         -------
@@ -1413,7 +1397,9 @@ class LightCurveEnsemble(object):
                 args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
                         repeat(min_n_t), repeat(n_realisation), 
                         repeat(in_place), repeat(False), repeat(False), 
-                        repeat(rseed_hash), repeat(t_range), std, mean]
+                        repeat(rseed_hash), repeat(t_range), std, mean, 
+                        repeat(max_iter), repeat(epsilon), repeat(interpolate), 
+                        repeat(interp_space)]
                 chunk_s = max(1, int(len(self.lightcurve) / 
                                      (2 * executor._max_workers)))
                 sim_l = np.array(list(executor.map(LightCurve.sim_emp, *args,
@@ -1424,11 +1410,11 @@ class LightCurveEnsemble(object):
             else:
                 for l, ts, ff, sstd, mmean in \
                     zip(self.lightcurve, timescale, f_idx, std, mean):
-                    sim_l.append(l.sim_emp(ts, cutoff_width, ff, min_n_t,
-                                           n_realisation, 
-                                           rseed_hash=rseed_hash,
-                                           t_range=t_range, std=sstd, 
-                                           mean=mmean))
+                    args = [ts, cutoff_width, ff, min_n_t, n_realisation,
+                            rseed_hash, t_range, sstd, mmean, max_iter, 
+                            epsilon, interpolate, interp_space]
+                    sim_l.append(l.sim_emp(*args))
+
                 sim_l = np.array(sim_l)
                     
             if n_realisation == 1:
@@ -1467,7 +1453,9 @@ class LightCurveEnsemble(object):
                 args = [self.lightcurve, timescale, repeat(cutoff_width), f_idx, 
                         repeat(min_n_t), repeat(n_realisation), 
                         repeat(in_place), repeat(False), repeat(False), 
-                        repeat(rseed_hash), repeat(t_range), std, mean]
+                        repeat(rseed_hash), repeat(t_range), std, mean, 
+                        repeat(max_iter), repeat(epsilon), repeat(interpolate), 
+                        repeat(interp_space)]
                 chunk_s = max(1, int(len(self.lightcurve) / 
                                         (2 * executor._max_workers)))
                 executor.map(LightCurve.sim_emp, *args,
@@ -1477,7 +1465,9 @@ class LightCurveEnsemble(object):
                     zip(self.lightcurve, timescale, f_idx, std, mean):
                     l.sim_emp(ts, cutoff_width, ff, min_n_t, 1, True,
                               rseed_hash=rseed_hash, t_range=t_range, std=sstd, 
-                              mean=mmean)
+                              mean=mmean, max_iter=max_iter, epsilon=epsilon,
+                              interpolate=interpolate, 
+                              interp_space=interp_space)
             return self
 
     def collapse(self, id=None, t_unit=None, f_unit=None, duplicate_t=None):
