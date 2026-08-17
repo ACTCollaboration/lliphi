@@ -17,26 +17,53 @@ import concurrent.futures
 from functools import partial
 from itertools import repeat
 
-import yaml
+season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
+                   "s14" : np.array([1393632000, 1422748800]),
+                   "s15" : np.array([1422748800, 1456790400]),
+                   "s16" : np.array([1456790400, 1488326400]),
+                   "s17" : np.array([1488326400, 1519862400]),
+                   "s18" : np.array([1519862400, 1548979200]),
+                   "s19" : np.array([1548979200, 1580515200]),
+                   "s20" : np.array([1580515200, 1656720000])}
+#                   "s21" : np.array([1611446400, 1646092800])}
+# The following is in MJD, derived from the C-times above.
+season_def = {"s13" : np.array([56352, 56717]),
+              "s14" : np.array([56717, 57054]),
+              "s15" : np.array([57054, 57448]),
+              "s16" : np.array([57448, 57813]),
+              "s17" : np.array([57813, 58178]),
+              "s18" : np.array([58178, 58515]),
+              "s19" : np.array([58515, 58880]),
+              "s20" : np.array([58880, 59762])}
 
+#              "s21" : np.array([59238, 59639])}
 
-with open("../src/.lightcurve.conf", "r") as f:
-    config = yaml.safe_load(f)
+freq_arr_all = [("f150", "ar1"),
+                ("f150", "ar2"),
+                ("f090", "ar3"),
+                ("f150", "ar3"),
+                ("f150", "ar4"),
+                ("f220", "ar4"),
+                ("f090", "ar5"),
+                ("f150", "ar5"),
+                ("f090", "ar6"),
+                ("f150", "ar6")]
 
-    season_def_unix = config["season_def_unix"]
-    season_def = config["season_def"]
-    freq_arr_all = config["freq_arr_all"]
-    eff_synch_freq = config["eff_synch_freq"]
-
-    for val in season_def_unix.values():
-        val = np.array(val)
-
-    for val in season_def.values():
-        val = np.array(val)
-
-    for i in range(len(freq_arr_all)):
-        freq_arr_all[i] = tuple(freq_arr_all[i])
-
+# The following are the effective frequencies for synchrotron point sources for
+# each array. From the May 2022 draft of the passbands paper (Hasselfield et
+# al).
+eff_synch_freq = {
+    "f090": {"ar3":  93.2,
+             "ar5":  96.5,
+             "ar6":  95.3},
+    "f150": {"ar1": 145.3,
+             "ar2": 145.7,
+             "ar3": 144.7,
+             "ar4": 148.3,
+             "ar5": 149.2,
+             "ar6": 147.8},
+    "f220": {"ar4": 225.0},
+}
 
 class LightCurveID(object):
     """
