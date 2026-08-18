@@ -17,6 +17,7 @@ from scipy.signal import lombscargle
 import concurrent.futures 
 from functools import partial
 from itertools import repeat
+import warnings
 
 season_def_unix = {"s13" : np.array([1362096000, 1393632000]),
                    "s14" : np.array([1393632000, 1422748800]),
@@ -1162,7 +1163,7 @@ class LightCurve(object):
             x_sim_k = x_sim_k_new
         
         if converged == False:
-            print("Warning: EMP13 algorithm did not converge after %d iterations." % max_iter)
+            warnings.warn("EMP13 algorithm did not converge after %d iterations." % max_iter)
             return self
         
         if interpolate:
@@ -1325,7 +1326,7 @@ class LightCurveEnsemble(object):
         `read_all()` method.
         """
         lc = read_all(path, freq, ar, pattern, omit, mask, parse_name, 
-                      executor=executor)
+                      time_range=time_range, executor=executor)
         return cls(lc, align, min_t_n, min_length, time_range, 
                    executor=executor)
 
@@ -2156,7 +2157,7 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
     pattern = pattern.replace("{ar}", ar if ar is not None else "*")
     
     if executor is not None:
-        files = glob.glob("%s/%s" % (path, pattern))
+        files = sorted(glob.glob("%s/%s" % (path, pattern)))
         chunk_s = max(1, int(len(files) / (2 * executor._max_workers)))
         ret = list(executor.map(LightCurve.from_file, files, repeat(mask), 
                                 repeat(None), repeat(freq), repeat(ar), 
@@ -2166,7 +2167,7 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
         ret = [l for l in ret if l.id.name not in omit]
             
     else:
-        for p in glob.glob("%s/%s" % (path, pattern)):
+        for p in sorted(glob.glob("%s/%s" % (path, pattern))):
             l = LightCurve.from_file(p, mask=mask, parse_name=parse_name,
                                     time_range=time_range)
             if l.id.name not in omit:
