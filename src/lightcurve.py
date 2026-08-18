@@ -275,7 +275,7 @@ class LightCurve(object):
         else:
             id = None
     
-        return cls(t, f, df, id=id)
+        return cls(t, f, df, id=id, time_range=time_range)
 
     def restrict_time(self, time_range, duplicate_t="mean", in_place=False):
         if in_place:
@@ -559,8 +559,11 @@ class LightCurve(object):
                 return self.__class__(self.t, f, self.df, id=self.id, 
                                       t_unit=self.t_unit, f_unit=self.f_unit)
 
-    def f_nonzero(self):
-        i = np.nonzero(self.f)
+    def f_nonzero(self, thresh=0):
+        if thresh == 0:
+            i = np.nonzero(self.f)
+        else:
+            i = np.abs(self.f) > thresh
         return self.f[i]
 
     def df_nonzero(self):
@@ -951,7 +954,7 @@ class LightCurveEnsemble(object):
         `read_all()` method.
         """
         lc = read_all(path, freq, ar, pattern, omit, mask, parse_name, 
-                      executor=executor)
+                      time_range=time_range, executor=executor)
         return cls(lc, align, min_t_n, min_length, time_range, 
                    executor=executor)
 
@@ -1139,7 +1142,17 @@ class LightCurveEnsemble(object):
         f = f[i]
         df = df[i]
         if id == None:
-            id = copy.deepcopy(self.lightcurve[0].id)
+            if duplicate_t == "last":
+                id = copy.deepcopy(self.lightcurve[-1].id)
+            else:
+                id = copy.deepcopy(self.lightcurve[0].id)
+            if duplicate_t == None or duplicate_t == "mean":
+                eff_freq = []
+                for l in self.lightcurve:
+                    if l.f.shape[0] > 0:
+                        eff_freq.append(l.id.eff_freq)
+                if len(eff_freq):
+                    id.eff_freq = np.mean(eff_freq)
         if t_unit == None:
             t_unit = self.lightcurve[0].t_unit
         if f_unit == None:
@@ -1177,7 +1190,7 @@ class LightCurveEnsemble(object):
         lc = []
         for c in consol:
             e = LightCurveEnsemble(c, align=False)
-            lc.append(e.collapse())
+            lc.append(e.collapse(duplicate_t=duplicate_t))
             lc[-1].id.ar = "all"
         if in_place:
             self.lightcurve = lc
@@ -1597,7 +1610,7 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
     pattern = pattern.replace("{ar}", ar if ar is not None else "*")
     
     if executor is not None:
-        files = glob.glob("%s/%s" % (path, pattern))
+        files = sorted(glob.glob("%s/%s" % (path, pattern)))
         chunk_s = max(1, int(len(files) / (2 * executor._max_workers)))
         ret = list(executor.map(LightCurve.from_file, files, repeat(mask), 
                                 repeat(None), repeat(freq), repeat(ar), 
@@ -1607,7 +1620,7 @@ def read_all(path, freq=None, ar=None, pattern="*_{freq}_{ar}.dat", omit=[],
         ret = [l for l in ret if l.id.name not in omit]
             
     else:
-        for p in glob.glob("%s/%s" % (path, pattern)):
+        for p in sorted(glob.glob("%s/%s" % (path, pattern))):
             l = LightCurve.from_file(p, mask=mask, parse_name=parse_name,
                                     time_range=time_range)
             if l.id.name not in omit:
