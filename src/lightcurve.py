@@ -11,6 +11,7 @@ from numpy.polynomial.polynomial import Polynomial
 from scipy.linalg import lstsq
 from scipy.special import erfinv
 from scipy.stats import chi2
+from scipy import signal
 from scipy.signal import lombscargle
 
 import concurrent.futures 
@@ -577,6 +578,56 @@ class LightCurve(object):
         return lombscargle(nzt, nzf, freq, normalize=True) # weights=1/nzdf**2)
 
 
+    def interpolate(self, in_place=False, interp_space=0.5, ret_mask=False):
+        """Interpolate the light curve to a minimum spacing equal to 
+        interp_space. 
+
+        Parameters
+        ----------
+        in_place : bool
+            If True, replace the current light curve with the interpolated light 
+            curve. 
+        interp_space: float
+            The spacing of the regular grid of timestamps for interpolation. 
+            Only used if `interpolate` is True. If the spacing between two 
+            consecutive timestamps in the original light curve is larger than 
+            `interp_space`, then the interpolation is performed.
+        ret_mask: bool
+            Return a mask for the original points of the light curve in the new
+            interpolated curve. 
+
+        Returns
+        -------
+        A LightCurve instance or `self` if `in_place` is True. If ret_mask is 
+        True, return a tuple containing the LightCurve as well as a list 
+        containing a mask for the original time stamps. 
+        ret_org_time.     
+        """
+        if in_place:
+            src_crv = self
+        else:
+            src_crv = copy.deepcopy(self)
+        
+        i = 0
+        while i < len(src_crv.t) - 1:
+            if src_crv.t[i+1] - src_crv.t[i] > interp_space:
+                interp_t = np.arange(src_crv.t[i] + interp_space, 
+                                     src_crv.t[i+1], step=interp_space)
+                src_crv.t = np.insert(src_crv.t, i+1, interp_t)
+                src_crv.f = np.insert(src_crv.f, i+1, 
+                                      np.interp(interp_t, self.t, self.f))
+                src_crv.df = np.insert(src_crv.df, i+1, 
+                                       np.interp(interp_t, self.t, self.df))
+                i += len(interp_t)
+            i += 1
+
+        if ret_mask:
+            inter_mask = np.isin(src_crv.t, self.t)
+            return src_crv, inter_mask
+
+        return src_crv
+
+        
     def simulate(self, timescale=10, cutoff_width=6, f_idx=-1.0,
                  min_n_t=5, n_realisation=1, in_place=False, return_fft=False,
                  return_raw=False, rseed_hash=None, t_range=None,
@@ -621,13 +672,13 @@ class LightCurve(object):
             seed is reset randomly for drawing the scattered points around the
             lightcurve. This allows multiple realisations of the same underlying
             light curve.
-        t_range: [float, float] or None
+        t_range : [float, float] or None
             If not None, the generate the light curve on t_range rather than the
             earliest and latest times in the actual light curve.
-        std: float or None
+        std : float or None
             If not None, then set the variance of the curve to this value rather
             than using the variance of the original light curve.
-        mean: float or None
+        mean : float or None
             If not None, then set the mean of the curve to this value rather
             than using the mean of the original light curve. Note: you may get
             negative values in the light curve.
@@ -810,6 +861,145 @@ class LightCurve(object):
         else:
             return ret
 
+    def sim_tk(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
+               n_realisation=1, in_place=False, return_fft=False,
+               return_raw=False, rseed_hash=None, t_range=None, std=None, 
+               mean=None, interpolate=True, interp_space=0.5):
+        """Create a synthetic light curve based on this light curve using the 
+        Timmer and König (1995) algorithm [TJ95]
+
+        Parameters
+        ----------
+        timescale : float
+            The minimum timescale for the light curve. It defines a cutoff in
+            frequency space, above which the power is zero (with a smooth
+            transition to zero defined by `cutoff_width`.
+        cutoff_width : float
+            The frequency cutoff goes to zero as a cosine, with a width
+            specified by this parameter, in units of the minimum Fourier
+            frequency.
+        f_idx : float
+            Below the frequency cutoff, the power spectrum has a powerlaw shape,
+            f**f_idx
+        min_n_t : int
+            If the number of timestamps for this lightcurve is less than
+            `min_n_t`, returns None.
+        n_realisation : int
+            If > 1, then return a list of lightcurves that have the same
+            shape but different random errors.
+        in_place : bool
+            If True, replace the current light curve with the simulation. This
+            cannot be True if `n_realisation` > 1.
+        return_fft : bool
+            If True, then return the light curve in Fourier space that was used
+            to generate it.
+        return_raw : bool
+            If True, then return the full light curve with no gaps or errobars.
+        rseed_hash : int or None
+            If not None, then set the random seed to the hash of the object name
+            plus rseed_hash: this is done for generating the lightcurve, but the
+            seed is reset randomly for drawing the scattered points around the
+            lightcurve. This allows multiple realisations of the same underlying
+            light curve.
+        t_range : [float, float] or None
+            If not None, the generate the light curve on t_range rather than the
+            earliest and latest times in the actual light curve.
+        std : float or None
+            If not None, then set the variance of the curve to this value rather
+            than using the variance of the original light curve.
+        mean : float or None
+            If not None, then set the mean of the curve to this value rather
+            than using the mean of the original light curve. Note: you may get
+            negative values in the light curve.
+        interpolate : bool
+            If True, then the input light curve is linearly interpolated to a
+            regular grid of timestamps before applying the EMP13 algorithm, and 
+            the output light curve is sampled at the same regular timestamps. If
+            False, then the EMP13 algorithm is applied to the original light 
+            curve, and the output light curve is sampled at the same timestamps
+            as the original light curve.
+        interp_space : float
+            The spacing of the regular grid of timestamps for interpolation. 
+            Only used if `interpolate` is True. If the spacing between two 
+            consecutive timestamps in the original light curve is larger than 
+            `interp_space`, then the interpolation is performed.
+
+        Returns
+        -------
+        A LightCurve instance, or a list of LightCurve instances if
+        `n_realization` > 1, or `self` if `in_place` is True, or an empty 
+        LightCurve instance if `min_n_t` is not satisfied. If `return_fft` 
+        is True, then return a tuple with the Fourier transform as the second 
+        element and its frequencies as the third; if `return_raw` is True, then 
+        return a tuple of timestamps and full, synthetic lightcurve.
+        """
+        if self.t.shape[0] < min_n_t:
+            empty = LightCurve(np.array([]), np.array([]), np.array([]), 
+                               id=self.id, t_unit=self.t_unit, 
+                               f_unit=self.f_unit)
+            if in_place:
+                self = empty
+            return empty
+        if timescale < 0:
+            raise ValueError("The timescale cannot be negative.")
+        
+        if t_range:
+            if t_range[0] > self.t[0] or t_range[1] < self.t[-1]:
+                raise ValueError("The t_range must be equal to or larger "\
+                                 "than the light curve's range.")
+            n_day = int(t_range[1] - t_range[0]) + 2
+        else:
+            n_day = int(self.t[-1] - self.t[0]) + 2
+        if timescale > 2:
+            f_cut = 1.0 / timescale
+        else:
+            f_cut = 0
+        if cutoff_width % 2 == 0:
+            cutoff_width += 1
+
+        if rseed_hash:
+            np.random.seed((hash(self.id.name) + rseed_hash) % (2**32 - 1))
+
+        if n_realisation > 1:
+            assert(in_place == False)
+            sim_list = []
+            for r in range(n_realisation):
+                args = [timescale, cutoff_width, f_idx, min_n_t, 1, False,
+                        return_fft, return_raw, rseed_hash, t_range, std, mean,
+                        interpolate, interp_space]
+                sim_list.append(self.sim_tk(*args))
+            return sim_list
+
+        if interpolate:
+            sim_source = self.interpolate()
+        else:
+            sim_source = copy.deepcopy(self)
+
+        src_PSD = signal.periodogram(sim_source.f, fs=0.5)
+        sim_freq = src_PSD[1]
+
+        sim_reals = np.random.normal(0, 1, size=sim_freq.shape) * np.sqrt(sim_freq / 2)
+        sim_imags = np.random.normal(0, 1, size=sim_freq.shape) * np.sqrt(sim_freq / 2) 
+        sim_freq = sim_reals + 1j * sim_imags
+
+        if len(sim_source.t)%2 == 0:
+            sim_freq[-1] = np.real(sim_freq[-1])  # Nyquist frequency must be real
+            sim_freq = np.concatenate([sim_freq, np.conj(sim_freq[-2:0:-1])])
+        else:
+            sim_freq = np.concatenate([sim_freq, np.conj(sim_freq[-1:0:-1])])
+
+        art_crv_f = np.fft.ifft(sim_freq).real
+        
+        if interpolate:
+            inter_mask = np.isin(sim_source.t, self.t)
+            sim_source.t = sim_source.t[inter_mask]
+            sim_source.f = art_crv_f[inter_mask]
+            sim_source.df = sim_source.df[inter_mask]
+        else:
+            sim_source.f = art_crv_f
+
+        return sim_source
+    
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                 n_realisation=1, in_place=False, return_fft=False,
                 return_raw=False, rseed_hash=None, t_range=None, std=None, 
@@ -854,29 +1044,29 @@ class LightCurve(object):
         t_range: [float, float] or None
             If not None, the generate the light curve on t_range rather than the
             earliest and latest times in the actual light curve.
-        std: float or None
+        std : float or None
             If not None, then set the variance of the curve to this value rather
             than using the variance of the original light curve.
-        mean: float or None
+        mean : float or None
             If not None, then set the mean of the curve to this value rather
             than using the mean of the original light curve. Note: you may get
             negative values in the light curve.
-        max_iter: int
+        max_iter : int
             The maximum number of iterations to perform in the EMP13 algorithm. 
             If the algorithm has not converged after this many iterations, then 
             the current version of the light curve is returned, with a warning.
-        epsilon: float
+        epsilon : float
             The EMP13 algorithm is considered to have converged when the maximum
             difference between the light curve in successive iterations is less
             than `epsilon` times the standard deviation of the light curve.
-        interpolate: bool
+        interpolate : bool
             If True, then the input light curve is linearly interpolated to a
             regular grid of timestamps before applying the EMP13 algorithm, and 
             the output light curve is sampled at the same regular timestamps. If
             False, then the EMP13 algorithm is applied to the original light 
             curve, and the output light curve is sampled at the same timestamps
             as the original light curve.
-        interp_space: float
+        interp_space : float
             The spacing of the regular grid of timestamps for interpolation. 
             Only used if `interpolate` is True. If the spacing between two 
             consecutive timestamps in the original light curve is larger than 
@@ -927,91 +1117,73 @@ class LightCurve(object):
                         max_iter, epsilon, interpolate, interp_space]
                 sim_list.append(self.sim_emp(*args))
             return sim_list
+        
+        if interpolate:
+            sim_source = self.interpolate()
         else:
             sim_source = copy.deepcopy(self)
+        
+        tk_95 = sim_source.simulate(timescale=timescale, 
+                                    cutoff_width=cutoff_width, f_idx=f_idx, 
+                                    min_n_t=min_n_t, n_realisation=1, 
+                                    in_place=False, return_fft=False, 
+                                    return_raw=False, rseed_hash=None, 
+                                    t_range=t_range, std=std, mean=mean)
+        x_norm = tk_95.f
+        Amp_norm = np.abs(np.fft.fft(x_norm))
+        # Generate N psedo-random numbers to form a white noise data set
+        x_sim_k = np.random.uniform(sim_source.f-1, sim_source.f+1)
 
-            if interpolate:
-                i = 0
-                while i < len(sim_source.t) - 1:
-                    if sim_source.t[i+1] - sim_source.t[i] > interp_space:
-                        interp_t = np.arange(sim_source.t[i] + interp_space, 
-                                             sim_source.t[i+1], 
-                                             step=interp_space)
-                        sim_source.t = np.insert(sim_source.t, i+1, interp_t)
-                        sim_source.f = np.insert(sim_source.f, i+1, 
-                                                 np.interp(interp_t, self.t, 
-                                                           self.f))
-                        sim_source.df = np.insert(sim_source.df, i+1, 
-                                                  np.interp(interp_t, self.t, 
-                                                            self.df))
-                        i += len(interp_t)
-                    i += 1
-                # interp_t = np.arange(self.t[0], self.t[-1]+timescale, step=timescale)
-                # sim_source.t = interp_t
-                # sim_source.f = np.interp(interp_t, self.t, self.f)
-                # sim_source.df = np.interp(interp_t, self.t, self.df)
-            
-            tk_95 = sim_source.simulate(timescale=timescale, 
-                                        cutoff_width=cutoff_width, f_idx=f_idx, 
-                                        min_n_t=min_n_t, n_realisation=1, 
-                                        in_place=False, return_fft=False, 
-                                        return_raw=False, rseed_hash=None, 
-                                        t_range=t_range, std=std, mean=mean)
-            x_norm = tk_95.f
-            Amp_norm = np.abs(np.fft.fft(x_norm))
-            # Generate N psedo-random numbers to form a white noise data set
-            x_sim_k = np.random.uniform(sim_source.f-1, sim_source.f+1)
+        converged = False
+        iteration = 0
 
-            converged = False
-            iteration = 0
+        while not converged and iteration < max_iter:
+            iteration += 1
 
-            while not converged and iteration < max_iter:
-                iteration += 1
+            #if lomb_scargle:
+            #    Amp_norm = np.abs(x_norm.lombscargle())
+            #    phi_sim_k = np.angle(np.fft.fft(x_sim_k))
+            #else:
+            phi_sim_k = np.angle(np.fft.fft(x_sim_k))
 
-                #if lomb_scargle:
-                #    Amp_norm = np.abs(x_norm.lombscargle())
-                #    phi_sim_k = np.angle(np.fft.fft(x_sim_k))
-                #else:
-                phi_sim_k = np.angle(np.fft.fft(x_sim_k))
+            freq_adj = (Amp_norm * np.cos(phi_sim_k) + 
+                        1j * Amp_norm * np.sin(phi_sim_k))
+            x_sim_adj = np.fft.ifft(freq_adj).real
+            #if lomb_scargle:
+            #    x_sim_adj = np.interp(sim_source.t, np.arange(n_day), x_sim_adj)
 
-                freq_adj = (Amp_norm * np.cos(phi_sim_k) + 
-                            1j * Amp_norm * np.sin(phi_sim_k))
-                x_sim_adj = np.fft.ifft(freq_adj).real
-                #if lomb_scargle:
-                #    x_sim_adj = np.interp(sim_source.t, np.arange(n_day), x_sim_adj)
+            adj_ind = np.argsort(x_sim_adj)
+            sim_ind = np.argsort(x_sim_k)
+            x_sim_k_new = copy.deepcopy(x_sim_adj)
+            x_sim_k_new[adj_ind] = x_sim_k[sim_ind]
 
-                adj_ind = np.argsort(x_sim_adj)
-                sim_ind = np.argsort(x_sim_k)
-                x_sim_k_new = copy.deepcopy(x_sim_adj)
-                x_sim_k_new[adj_ind] = x_sim_k[sim_ind]
+            if np.max(x_sim_k_new - x_sim_k) < epsilon * np.std(x_sim_k):
+                converged = True
+            x_sim_k = x_sim_k_new
+        
+        if converged == False:
+            print("Warning: EMP13 algorithm did not converge after %d iterations." % max_iter)
+            return self
+        
+        if interpolate:
+            inter_mask = np.isin(sim_source.t, self.t)
+            sim_source.t = sim_source.t[inter_mask]
+            sim_source.f = x_sim_k[inter_mask]
+            sim_source.df = sim_source.df[inter_mask]
+        else:
+            sim_source.f = x_sim_k
 
-                if np.max(x_sim_k_new - x_sim_k) < epsilon * np.std(x_sim_k):
-                    converged = True
-                x_sim_k = x_sim_k_new
-            
-            if converged == False:
-                print("Warning: EMP13 algorithm did not converge after %d iterations." % max_iter)
-                return self
-            
-            if interpolate:
-                inter_mask = np.isin(sim_source.t, self.t)
-                sim_source.t = sim_source.t[inter_mask]
-                x_sim_k = x_sim_k[inter_mask]
-                sim_source.f = x_sim_k
-            else:
-                sim_source.f = x_sim_k
+        if in_place:
+            self = sim_source
 
-            if in_place:
-                self = sim_source
+        ret = sim_source if not in_place else self
 
-            ret = sim_source if not in_place else self
-
-            if return_raw:
-                return sim_source.t, sim_source.f
-            elif return_fft:
-                return ret, np.fft.fft(sim_source.f), np.fft.fftfreq(len(sim_source.f))
-            else:
-                return ret
+        if return_raw:
+            return sim_source.t, sim_source.f
+        elif return_fft:
+            return ret, np.fft.fft(sim_source.f), np.fft.fftfreq(len(sim_source.f))
+        else:
+            return ret
 
 
 class LightCurveEnsemble(object):
@@ -1127,6 +1299,8 @@ class LightCurveEnsemble(object):
         rem = []
         for i, lc in enumerate(self.lightcurve):
             if lc is None:
+                continue
+            if len(lc.f) == 0:
                 continue
             m = lc.f_nonzero().mean()
             if m < mean_range[0] or m > mean_range[1]:
