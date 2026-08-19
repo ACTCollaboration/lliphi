@@ -785,7 +785,7 @@ class LightCurve(object):
             return ret
 
     def simulate_with_input(self, t_input, lightcurve_input, n_realisation=1,
-                            in_place=False, return_raw=False):
+                            in_place=False, return_raw=False, rseed_hash=None):
         """Given an input light curve, create a version with the same noise
         properties and gaps as the real light curve.
 
@@ -803,6 +803,12 @@ class LightCurve(object):
             cannot be True if `n_realisation` > 1.
         return_raw : bool
             If True, then return the input.
+        rseed_hash : int or None
+            If not None, then set the random seed to the hash of the object name
+            plus rseed_hash: this is done for generating the lightcurve, but the
+            seed is reset randomly for drawing the scattered points around the
+            lightcurve. This allows multiple realisations of the same underlying
+            light curve.    
 
         Returns
         -------
@@ -813,7 +819,10 @@ class LightCurve(object):
         """
         # Create a simulated replacement by drawing around the synthetic light
         # curve with the original light curves uncertainties.
-        np.random.seed()
+        if rseed_hash:
+            np.random.seed((hash(self.id.name) + rseed_hash) % (2**32 - 1))
+        else:
+            np.random.seed()
         assert(n_realisation > 0)
 
         if (
@@ -976,6 +985,7 @@ class LightCurve(object):
         else:
             sim_source = copy.deepcopy(self)
 
+        # Periodogram is used here but perhaps signal.welch is better?
         src_PSD = signal.periodogram(sim_source.f, fs=0.5)
         sim_freq = src_PSD[1]
 
@@ -1132,8 +1142,12 @@ class LightCurve(object):
                                     t_range=t_range, std=std, mean=mean)
         x_norm = tk_95.f
         Amp_norm = np.abs(np.fft.fft(x_norm))
-        # Generate N psedo-random numbers to form a white noise data set
-        x_sim_k = np.random.uniform(sim_source.f-1, sim_source.f+1)
+        # Generate N psedo-random numbers from the PDF of the source curve 
+        # to form a white noise data set
+        x_sim_k = np.random.choice(sim_source.f, size=len(sim_source.f))
+        # Currently the PDF of the interpolated source is use, but would it 
+        # potentially be better to use the PDF of the original uninterpolated 
+        # data?
 
         converged = False
         iteration = 0
