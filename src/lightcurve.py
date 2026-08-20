@@ -1009,6 +1009,19 @@ class LightCurve(object):
         else:
             sim_source.f = art_crv_f
 
+        # Rescale the light curve to match with the source
+        if mean:
+            scale_mean = mean
+        else:
+            scale_mean = np.mean(self.f)
+
+        if std:
+            scale_std = std
+        else:
+            scale_std = np.std(self.f)
+
+        scale_factor = scale_std / np.std(sim_source.f)
+        sim_source.f = sim_source.f * scale_factor + scale_mean
         return sim_source
     
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
