@@ -874,7 +874,7 @@ class LightCurve(object):
     def sim_tk(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
                n_realisation=1, in_place=False, return_fft=False,
                return_raw=False, rseed_hash=None, t_range=None, std=None, 
-               mean=None, interpolate=True, interp_space=0.5):
+               mean=None, interpolate=True, interp_space=0.5, rescale=True):
         """Create a synthetic light curve based on this light curve using the 
         Timmer and König (1995) algorithm [TJ95]
 
@@ -933,6 +933,9 @@ class LightCurve(object):
             Only used if `interpolate` is True. If the spacing between two 
             consecutive timestamps in the original light curve is larger than 
             `interp_space`, then the interpolation is performed.
+        rescale : bool
+            If True, rescale the outputted time-series to match the mean and std
+            of the source light curve, or user defined mean and / or std
 
         Returns
         -------
@@ -1009,19 +1012,20 @@ class LightCurve(object):
         else:
             sim_source.f = art_crv_f
 
-        # Rescale the light curve to match with the source
-        if mean:
-            scale_mean = mean
-        else:
-            scale_mean = np.mean(self.f)
+        if rescale:
+            # Rescale the light curve to match with the source
+            if mean:
+                scale_mean = mean
+            else:
+                scale_mean = np.mean(self.f)
 
-        if std:
-            scale_std = std
-        else:
-            scale_std = np.std(self.f)
+            if std:
+                scale_std = std
+            else:
+                scale_std = np.std(self.f)
 
-        scale_factor = scale_std / np.std(sim_source.f)
-        sim_source.f = sim_source.f * scale_factor + scale_mean
+            scale_factor = scale_std / np.std(sim_source.f)
+            sim_source.f = sim_source.f * scale_factor + scale_mean
         return sim_source
     
     def sim_emp(self, timescale=10, cutoff_width=6, f_idx=-1.0, min_n_t=5, 
