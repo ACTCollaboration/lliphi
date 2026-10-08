@@ -884,8 +884,8 @@ class LightCurveEnsemble(object):
                     if t < time_range[0] or t > time_range[1]:
                         continue
                     try:
-                        i = self.t.index(t)
-                        self.t_n[i] += 1
+                        j = self.t.index(t)
+                        self.t_n[j] += 1
                     except ValueError:
                         self.t.append(t)
                         self.t_n.append(1)
